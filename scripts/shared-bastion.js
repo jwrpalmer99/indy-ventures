@@ -1,3 +1,5 @@
+import {registry,characters,sleeping,route} from "./bastions/registry.js";
+import {role,restore} from "./bastions/access.js";
 import { MODULE_ID, SETTINGS, TEMPLATE_PATHS } from "./constants.js";
 import { moduleLog, moduleWarn } from "./logger.js";
 
@@ -372,14 +374,18 @@ export async function getSharedBastionActor() {
 }
 
 export function isSharedBastionActor(actor) {
-  if (!actor || actor.documentName !== "Actor") return false;
+  if (!actor || actor.documentName !== "Actor" || actor.isToken || actor.pack) return false;
+  const r=registry();
+  if (r) return Boolean(r.sites[actor.uuid]);
   const config = getSharedBastionConfig();
   if (!config.enabled || !config.actorUuid) return false;
   const normalized = normalizeActorUuid(config.actorUuid);
   return actor.uuid === normalized || `Actor.${actor.id}` === normalized || actor.id === normalized;
 }
 
-export function getUserSharedVenturePermissionName(user = game.user) {
+export function getUserSharedVenturePermissionName(user = game.user, actor) {
+  const r=registry();
+  if (r) return VENTURE_PERMISSION_NAMES[role(r.sites[actor?.uuid],user,characters())];
   if (user?.isGM) return "OWNER";
   const config = getSharedBastionConfig();
   return normalizePermissionName(config.users?.[user?.id] ?? config.defaultPermission, config.defaultPermission);
@@ -387,7 +393,7 @@ export function getUserSharedVenturePermissionName(user = game.user) {
 
 export function getActorVenturePermissionLevel(actor, user = game.user) {
   if (user?.isGM) return getVenturePermissionLevel("OWNER");
-  if (isSharedBastionActor(actor)) return getVenturePermissionLevel(getUserSharedVenturePermissionName(user));
+  if (isSharedBastionActor(actor)) return getVenturePermissionLevel(getUserSharedVenturePermissionName(user,actor));
   return actor?.getUserLevel?.(user) ?? 0;
 }
 
@@ -421,6 +427,7 @@ export function canViewFacilityVenture(facility, user = game.user, permission = 
 }
 
 export function canManageActorVentures(actor, user = game.user) {
+  if (sleeping(actor)) return false;
   if (user?.isGM) return true;
   if (!actor) return false;
   if (isSharedBastionActor(actor)) {
@@ -430,6 +437,7 @@ export function canManageActorVentures(actor, user = game.user) {
 }
 
 export function canManageFacilityVenture(facility, user = game.user) {
+  if (sleeping(facility?.actor)) return false;
   if (user?.isGM) return true;
   if (!facility) return false;
   if (isSharedBastionActor(facility.actor)) {
@@ -460,6 +468,11 @@ export function getPreferredVentureUser(actor, permission = "OWNER", facility = 
 }
 
 export function sharedParticipants(host) {
+  const r=registry();
+  if (r) {
+    const actors=characters();
+    return (r.sites[host.uuid]?.members??[]).map(id=>actors.get(id)).filter(Boolean);
+  }
   return game.users.filter(user => !user.isGM && user.character?.type === "character"
     && user.character.hasPlayerOwner && !isSharedBastionActor(user.character)
     && canViewActorVentures(host, user, "LIMITED")).map(user => user.character);
@@ -688,7 +701,9 @@ export async function syncSharedBastionActorOwnership() {
   if (!game.user?.isGM || getPrimaryGmUser()?.id !== game.user.id) return;
   return withFacilityVentureLock("ownership", async () => {
     const config = getSharedBastionConfig();
-    const target = config.enabled && config.syncActorOwnership ? await getSharedBastionActor() : null;
+    const r=registry();
+    const actors=r && characters();
+    const target = !r && config.enabled && config.syncActorOwnership ? await getSharedBastionActor() : null;
     for (const actor of game.actors) {
       const previousSheet = actor.getFlag(MODULE_ID, "previousSheet");
       if (previousSheet && !isSharedBastionActor(actor)) {
@@ -699,12 +714,16 @@ export async function syncSharedBastionActorOwnership() {
         await actor.unsetFlag(MODULE_ID, "previousSheet");
       }
       const prior = Object.fromEntries(actor.getFlag(MODULE_ID, "ownershipEntries") ?? []);
-      const selected = actor === target;
+      const site=r?.sites[actor.uuid];
+      const selected = r ? (site && site.sync!==false) : actor===target;
+      if (site && !selected && game.users.some(u=>!u.isGM && actor.getUserLevel(u)!==role(site,u,actors))) {
+        ui.notifications.warn(actor.name + " has different native and shared permissions. Review ownership or enable sync.");
+      }
       if (!selected && !Object.keys(prior).length) continue;
-      const desired = selected ? { default: getVenturePermissionLevel(config.defaultPermission) } : {};
+      const desired = selected ? { default: site ? 0 : getVenturePermissionLevel(config.defaultPermission) } : {};
       if (selected) {
         for (const user of game.users.filter(u => !u.isGM)) {
-          desired[user.id] = getVenturePermissionLevel(config.users[user.id] ?? config.defaultPermission);
+          desired[user.id] = site ? role(site,user,actors) : getVenturePermissionLevel(config.users[user.id] ?? config.defaultPermission);
         }
       }
       const grants = {};
@@ -717,7 +736,7 @@ export async function syncSharedBastionActorOwnership() {
           if (selected) grants[id] = old;
           continue;
         }
-        const before = old ? old.before : current;
+        const before = old ? restore(old.before, old.granted, current) : current;
         const next = desired[id] ?? before;
         if (current !== next) {
           if (next === null) changes["ownership.-=" + id] = null;

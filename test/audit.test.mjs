@@ -960,3 +960,10 @@ test("a partial party grant stops purchases until the GM reconciles it", async (
     game.users.pop();
   }
 });
+test("host access follows owned characters and protects dormant sites",()=>{
+ const [host]=setup(),hero=doc("hero");game.actors.set(hero.id,hero);
+ const getSetting=game.settings.get;
+ game.settings.get=(mod,key)=>key==="bastionRegistry"?JSON.stringify({version:2,sites:{[host.uuid]:{members:[hero.uuid]}},dormant:{}}):getSetting(mod,key);
+ try{assert.ok(sh.isSharedBastionActor(host));assert.deepEqual(sh.sharedParticipants(host),[hero]);assert.equal(sh.canManageActorVentures(hero,gm),false)}
+ finally{game.settings.get=getSetting}
+});
