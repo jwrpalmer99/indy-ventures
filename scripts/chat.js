@@ -1009,6 +1009,27 @@ export async function grantBoonReward(actor, facility, boon, requestingUser = ga
     }));
   }
 
+  if ((rewardDoc.documentName === "ActiveEffect") && (boon.scope === "party")) {
+    const party = game.actors.filter(candidate =>
+      candidate.type === "character"
+      && candidate.hasPlayerOwner
+      && !isSharedBastionActor(candidate)
+    );
+    if (!party.length) {
+      throw new Error("No player-owned character actors are available for this party boon.");
+    }
+    for (const targetActor of party) {
+      await grantBoonReward(targetActor, facility, { ...boon, scope: "single" }, requestingUser, options);
+    }
+    moduleLog("Boon reward granted: party active effect", {
+      facility: facility.name,
+      rewardUuid: boon.rewardUuid,
+      reward: rewardDoc.name,
+      targets: party.map(target => ({ name: target.name, uuid: target.uuid }))
+    });
+    return `${rewardDoc.name} (${party.length} characters)`;
+  }
+
   if (rewardDoc.documentName === "Item") {
     const itemData = await prepareItemRewardData(cloneDocumentSource(rewardDoc), facility, actor, boon, rewardDoc, requestingUser, options);
     await actor.createEmbeddedDocuments("Item", [itemData]);

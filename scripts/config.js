@@ -222,11 +222,11 @@ export function prepareFacilitySheetContext(facility) {
     const rewardUuid = String(boon.rewardUuid ?? "").trim();
 
     let rewardName = String(boon.rewardLabel ?? boon.rewardUuid ?? "").trim();
-    let rewardImg = "";
+    let rewardImg = String(boon.rewardImg ?? "").trim();
     if (rewardUuid) {
       const doc = resolveRewardDocumentSync(rewardUuid);
       if (doc?.name) rewardName = doc.name;
-      if (doc?.img) rewardImg = doc.img;
+      if (!rewardImg && doc?.img) rewardImg = doc.img;
     }
     if (!rewardName) rewardName = "-";
 

@@ -195,6 +195,7 @@
     },
     "StandardBoons": {
       "Title": "Boons",
+      "StartedThisTurn": "Facility boons started this turn: {started} / {limit}",
       "TotalLimit": "Total facility boons per bastion turn",
       "RoomLimit": "Facility boons per bastion turn",
       "ConfigureRoom": "Configure facility boons",

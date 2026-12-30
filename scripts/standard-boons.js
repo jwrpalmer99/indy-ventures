@@ -561,6 +561,7 @@ function renderFacilityPanel(actor, facility, element, editMode = false) {
   const counts = currentCounts(actor, facility);
   const totalLeft = counts.actorData.totalPerTurn === null ? null : Math.max(counts.actorData.totalPerTurn - counts.totalStarted, 0);
   const roomLeft = data.roomPerTurn === null ? null : Math.max(data.roomPerTurn - counts.roomStarted, 0);
+  const roomLimitDisplay = data.roomPerTurn === null ? "∞" : data.roomPerTurn;
   const disabledByLimit = (totalLeft === 0) || (roomLeft === 0);
   const doc = element.ownerDocument;
   element.querySelector(".indy-standard-boons")?.remove();
@@ -616,7 +617,10 @@ function renderFacilityPanel(actor, facility, element, editMode = false) {
     : `<p class="hint">${game.i18n.localize("INDYVENTURES.StandardBoons.None")}</p>`;
 
   panel.innerHTML = `
-    <div class="indy-standard-boons-title">${game.i18n.localize("INDYVENTURES.StandardBoons.Title")}</div>
+    <div class="indy-standard-boons-title">
+      <span>${game.i18n.localize("INDYVENTURES.StandardBoons.Title")}</span>
+      <span>${counts.roomStarted} / ${roomLimitDisplay}</span>
+    </div>
     ${hirelings || assignedHirelings ? `<div class="hint">${escapeHtml(game.i18n.format("INDYVENTURES.StandardBoons.HirelingsAssigned", { assigned: assignedHirelings, total: hirelings }))}</div>` : ""}
     ${activeHtml}
     <div class="indy-standard-boon-options">${availableHtml}</div>
@@ -719,15 +723,19 @@ function renderActorPanel(root, actor, editMode = false) {
   const bastion = root.querySelector(".tidy-tab.bastion.active, .tidy-tab.bastion, .tab[data-tab='bastion']");
   if (!bastion) return;
   bastion.querySelector(".indy-standard-boons-actor")?.remove();
-  if (!game.user?.isGM || !editMode) return;
   const data = getActorData(actor);
+  const started = Math.min(data.startedThisTurn, actorActiveBoonStarts(actor));
+  const limitDisplay = data.totalPerTurn === null ? "∞" : data.totalPerTurn;
   const panel = root.ownerDocument.createElement("div");
   panel.classList.add("indy-standard-boons-actor");
   panel.innerHTML = `
-    <label>${game.i18n.localize("INDYVENTURES.StandardBoons.TotalLimit")}
-      <input type="number" min="0" step="1" value="${data.totalPerTurn ?? 0}" data-standard-boon-total-limit>
-    </label>
-    <button type="button" data-action="saveStandardBoonTotal">${game.i18n.localize("INDYVENTURES.StandardBoons.Save")}</button>
+    <div class="indy-standard-boons-counter">${game.i18n.format("INDYVENTURES.StandardBoons.StartedThisTurn", { started, limit: limitDisplay })}</div>
+    ${game.user?.isGM && editMode ? `
+      <label>${game.i18n.localize("INDYVENTURES.StandardBoons.TotalLimit")}
+        <input type="number" min="0" step="1" value="${data.totalPerTurn ?? 0}" data-standard-boon-total-limit>
+      </label>
+      <button type="button" data-action="saveStandardBoonTotal">${game.i18n.localize("INDYVENTURES.StandardBoons.Save")}</button>
+    ` : ""}
   `;
   bastion.prepend(panel);
 }

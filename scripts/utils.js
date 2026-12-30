@@ -94,6 +94,18 @@ export function parseBoonsText(boonsText = "") {
     return parseBoonPerTurnLimit(String(match[1] ?? "").trim(), null);
   };
 
+  const parseScopeToken = value => {
+    const text = String(value ?? "").trim();
+    const match = text.match(/^scope\s*=\s*(party|single)$/i);
+    return match ? String(match[1]).toLowerCase() : null;
+  };
+
+  const parseImageToken = value => {
+    const text = String(value ?? "").trim();
+    const match = text.match(/^img\s*=\s*(.+)$/i);
+    return match ? String(match[1]).trim() : null;
+  };
+
   const parseRewardReference = value => {
     const text = String(value ?? "").trim();
     if (!text) return { rewardUuid: "", rewardLabel: "" };
@@ -122,12 +134,28 @@ export function parseBoonsText(boonsText = "") {
       let purchaseWhen = "default";
       let group = "";
       let groupPerTurnLimit = null;
+      let scope = "single";
+      let rewardImg = "";
       if (tailParts.length) {
         const tail = tailParts.map(part => part.trim());
         let foundOptionalField = false;
         let keepParsing = true;
         while (tail.length && keepParsing) {
           const tailValue = tail[tail.length - 1];
+          const imageToken = parseImageToken(tailValue);
+          if (imageToken !== null) {
+            rewardImg = imageToken;
+            tail.pop();
+            foundOptionalField = true;
+            continue;
+          }
+          const scopeToken = parseScopeToken(tailValue);
+          if (scopeToken !== null) {
+            scope = scopeToken;
+            tail.pop();
+            foundOptionalField = true;
+            continue;
+          }
           const groupLimit = parseGroupLimitToken(tailValue);
           if (groupLimit !== null) {
             groupPerTurnLimit = groupLimit;
@@ -176,8 +204,10 @@ export function parseBoonsText(boonsText = "") {
         description,
         rewardUuid,
         rewardLabel: rewardLabel || rewardUuid,
+        rewardImg,
         perTurnLimit,
         purchaseWhen,
+        scope,
         group,
         groupPerTurnLimit
       };
@@ -190,13 +220,15 @@ export function buildBoonKey(boon = {}) {
   const cost = Number.parseInt(boon?.cost, 10) || 0;
   const description = String(boon?.description ?? "").trim();
   const rewardUuid = String(boon?.rewardUuid ?? "").trim();
+  const rewardImg = String(boon?.rewardImg ?? "").trim();
   const perTurnLimit = parseBoonPerTurnLimit(boon?.perTurnLimit, 1);
   const purchaseWhen = parseBoonPurchaseWhen(boon?.purchaseWhen, "default");
+  const scope = String(boon?.scope ?? "single").trim().toLowerCase() === "party" ? "party" : "single";
   const group = String(boon?.group ?? "").trim();
   const groupPerTurnLimit = parseBoonPerTurnLimit(boon?.groupPerTurnLimit, null);
   const limitText = perTurnLimit === null ? "unlimited" : String(perTurnLimit);
   const groupLimitText = groupPerTurnLimit === null ? "" : String(groupPerTurnLimit);
-  return [name, cost, description, rewardUuid, limitText, purchaseWhen, group, groupLimitText].join("::");
+  return [name, cost, description, rewardUuid, rewardImg, limitText, purchaseWhen, scope, group, groupLimitText].join("::");
 }
 
 export function buildBoonGroupKey(boon = {}) {

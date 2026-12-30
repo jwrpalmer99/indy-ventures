@@ -920,9 +920,8 @@ function collectBastionDurationActors(actor) {
   };
   add(actor);
   if (isSharedBastionActor(actor)) {
-    for (const user of game.users ?? []) {
-      if (user?.isGM || !canViewActorVentures(actor, user, "LIMITED")) continue;
-      add(user.character);
+    for (const candidate of game.actors ?? []) {
+      if (candidate?.hasPlayerOwner && !isSharedBastionActor(candidate)) add(candidate);
     }
   }
   return Array.from(actors.values());
@@ -1039,11 +1038,11 @@ function getSpeaker(actor) {
 function resolveRewardDisplayData(boon) {
   const rewardUuid = String(boon?.rewardUuid ?? "").trim();
   let rewardName = String(boon?.rewardLabel ?? boon?.rewardUuid ?? "").trim();
-  let rewardImg = "";
+  let rewardImg = String(boon?.rewardImg ?? "").trim();
   if (rewardUuid) {
     const doc = resolveRewardDocumentSync(rewardUuid);
     if (doc?.name) rewardName = doc.name;
-    if (doc?.img) rewardImg = doc.img;
+    if (!rewardImg && doc?.img) rewardImg = doc.img;
   }
   if (!rewardName) rewardName = rewardUuid;
   return { rewardName, rewardImg };
