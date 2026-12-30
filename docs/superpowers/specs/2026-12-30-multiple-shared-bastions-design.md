@@ -1,6 +1,6 @@
 # Multiple shared bastions in Indy Ventures
 
-Draft for review · 30 December 2026 · [Issue #2](https://github.com/jwrpalmer99/indy-ventures/issues/2)
+Approved · 30 December 2026 · [Issue #2](https://github.com/jwrpalmer99/indy-ventures/issues/2)
 
 ## Outcome
 
@@ -53,9 +53,9 @@ Record a departing character's exclusion against each completed pool with stock 
 
 On first use the GM migrates the existing single configuration once, keeping its actor, manual level, slot tables, permissions, ownership preference, facility limits and all financial data. Keep the original configuration for recovery. Worlds with sharing disabled retain normal behaviour. Preserve the previous shared-only turn restriction for migrated campaigns until the GM chooses the new default. New setups default to Advance All.
 
-**Proposed migration safeguards.** Suggest members from existing owners' assigned characters and preserve observer-only access. Ask the GM to resolve ambiguous assignments before changing membership or access. Existing active boons lack an initiator. Keep them running as bastion work unless the GM assigns a starter. Preserve prior user claims and quantities. Map unambiguous claims to characters and hold ambiguous claims for GM review without reopening used stock. Never infer a forfeiture from an unknown identity.
+**Migration safeguards.** Suggest members from existing owners' assigned characters and preserve observer-only access. Ask the GM to resolve ambiguous assignments before changing membership or access. Existing active boons lack an initiator. Keep them running as bastion work unless the GM assigns a starter. Preserve prior user claims and quantities. Map unambiguous claims to characters and hold ambiguous claims for GM review without reopening used stock. Never infer a forfeiture from an unknown identity.
 
-## Proposed defaults for review
+## Operating defaults
 
 - Empty registered bastions retain their facilities, funds and levels. Pause them until repopulated unless the GM explicitly selects them.
 - Keep venture treasury and the shared actor's operating funds separate from members' wallets. Preserve the configured deficit rules, including the shared actor's funds for automatic loss coverage. Personal boon costs, payouts, treasury withdrawals and individual rewards use the acting character. Venture boon purchases still draw from the facility treasury and venture modifiers still apply to the facility. Never select an arbitrary member to cover a deficit.
