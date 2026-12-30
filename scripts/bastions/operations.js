@@ -61,6 +61,10 @@ export function runOnce(
     if (old?.stage === "done") return "done";
     if (old && !resume) throw Error("Operation needs GM review");
     const r = store.read("registry") ?? emptyRegistry();
+    if (old && resume && r.lastOperation === id) {
+      await record(store, id, { ...old, stage: "done" });
+      return "done";
+    }
     if (r.revision !== revision)
       throw Error("Stale registry revision. Reopen the manager.");
     await prepare?.(r, old);
