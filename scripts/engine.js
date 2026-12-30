@@ -1,4 +1,6 @@
-import { serializeWrites, settle, assertAvailable, updateCurrency } from "./settlement.js";
+import {registry,sleeping,characters} from "./bastions/registry.js";
+import {durationOwners} from "./bastions/turns.js";
+import { serializeWrites, settle, assertAvailable, updateCurrency, sendActionRequest, sendPrompt, postBastionRoll } from "./settlement.js";
 import { DICE_STEPS, MODULE_ID, SETTINGS, TEMPLATE_PATHS } from "./constants.js";
 import {
   getFacilityConfig,
@@ -27,7 +29,6 @@ import {
 } from "./shared-bastion.js";
 import { processStandardBoonTurn } from "./standard-boons.js";
 
-const SOCKET_NAMESPACE = `module.${MODULE_ID}`;
 const pendingCoverageRequests = new Map();
 const pendingRollRequests = new Map();
 const processedBastionMessages = new Set();
@@ -101,7 +102,7 @@ function getBastionTurnData(message) {
   return null;
 }
 
-async function requestLocalUserRoll({ formula, actor, facilityName, rollLabel }) {
+async function requestLocalUserRoll({ formula, actor, facility, facilityName, rollLabel, shared }) {
   const title = game.i18n.localize("INDYVENTURES.RollPrompt.Title");
   const content = game.i18n.format("INDYVENTURES.RollPrompt.Content", {
     rollLabel,
@@ -116,10 +117,10 @@ async function requestLocalUserRoll({ formula, actor, facilityName, rollLabel })
 
   const doRoll = async () => {
     const roll = await Roll.create(formula).evaluate({ allowInteractive: true });
-    await roll.toMessage({
+    await postBastionRoll(roll, {
       speaker: getSpeaker(actor),
       flavor
-    });
+    }, facility, shared || isSharedBastionActor(actor));
     return roll;
   };
 
@@ -150,6 +151,7 @@ async function requestLocalUserRoll({ formula, actor, facilityName, rollLabel })
 }
 
 async function requestRollFromOwner({
+  facility,
   targetUser,
   actor,
   facilityName,
@@ -192,8 +194,10 @@ async function requestRollFromOwner({
       targetUserId: targetUser.id,
       requestId
     });
-    emitSocket({
+    sendPrompt({
       type: "rollPrompt",
+      facilityUuid:facility?.uuid,
+      shared:isSharedBastionActor(actor),
       requestId,
       gmUserId: game.user.id,
       targetUserId: targetUser.id,
@@ -201,7 +205,7 @@ async function requestRollFromOwner({
       facilityName,
       formula,
       rollLabel
-    });
+    },()=>finish({timedOut:true}));
   });
 
   return response;
@@ -217,19 +221,20 @@ async function requestUserRoll({ formula, actor, facility = null, facilityName, 
   );
 
   if (!canDelegate) {
-    return requestLocalUserRoll({ formula, actor, facilityName, rollLabel });
+    return requestLocalUserRoll({ formula, actor, facility, facilityName, rollLabel });
   }
 
   const delegated = await requestRollFromOwner({
     targetUser,
     actor,
+    facility,
     facilityName,
     formula,
     rollLabel
   });
 
   const total = delegated?.total == null ? NaN : Number(delegated.total);
-  if (Number.isFinite(total)) {
+  if (Number.isFinite(total) && targetUser.active && getPreferredCoverageUser(actor,facility)?.id===targetUser.id) {
     moduleLog("Delegated venture roll result received", {
       actor: actor?.name ?? null,
       facility: facilityName,
@@ -251,7 +256,7 @@ async function requestUserRoll({ formula, actor, facility = null, facilityName, 
     noAck: Boolean(delegated?.noAck),
     targetUserActive: Boolean(targetUser.active)
   });
-  return requestLocalUserRoll({ formula, actor, facilityName, rollLabel });
+  return requestLocalUserRoll({ formula, actor, facility, facilityName, rollLabel });
 }
 
 function parseEffectNumber(value, fallback = 0) {
@@ -916,6 +921,11 @@ function collectActiveBastionDurationEffects(actor) {
 }
 
 function collectBastionDurationActors(actor) {
+  const r=registry();
+  if(r){
+    const all=characters();
+    return durationOwners(r,actor.uuid).map(id=>all.get(id)).filter(Boolean);
+  }
   const actors = new Map();
   const add = candidate => {
     if (candidate?.documentName === "Actor" && candidate.type === "character" && candidate.uuid) {
@@ -1090,10 +1100,6 @@ function getBoonDisabledReason({
     purchased: Math.max(Number(purchasedThisTurn) || 0, 0),
     limit: perTurnLimit ?? unlimited
   });
-}
-
-function emitSocket(payload) {
-  game.socket?.emit(SOCKET_NAMESPACE, payload);
 }
 
 function getBoonPurchasesThisTurn(state, boonIndex, boonKey = "") {
@@ -1276,8 +1282,8 @@ async function requestCoverageDecisionFromOwner({
       resolve({ choice: "decline", timedOut: true, userId: targetUser.id });
     }, timeoutMs);
 
-    pendingCoverageRequests.set(requestId, { resolve, timeout, targetUserId: targetUser.id });
-    emitSocket({
+    pendingCoverageRequests.set(requestId, { resolve, timeout, actor, facility, targetUserId: targetUser.id });
+    sendPrompt({
       type: "coveragePrompt",
       requestId,
       gmUserId: game.user.id,
@@ -1299,6 +1305,10 @@ async function requestCoverageDecisionFromOwner({
       canCoverWithTreasuryAndActor,
       canCoverWithActor,
       mode
+    },()=>{
+      clearTimeout(timeout);
+      pendingCoverageRequests.delete(requestId);
+      resolve({choice:"decline",timedOut:true,userId:targetUser.id});
     });
   });
 
@@ -2101,6 +2111,7 @@ async function processTurn(message) {
   const actor = message.getAssociatedActor?.() ?? game.actors.get(message.speaker?.actor);
   if (!actor || actor.type !== "character") return;
 
+  if(sleeping(actor))return;
   const dedupKey = buildBastionDedupKey(message, bastionData);
   if (dedupKey) {
     const actorTurnKey = `${actor.uuid}::${dedupKey}`;
@@ -2222,7 +2233,6 @@ async function processTurn(message) {
   if (dedupKey) processedActorTurnKeys.add(actor.uuid + "::" + dedupKey);
 }
 
-let socketRegistered = false;
 
 async function onCoveragePrompt(payload) {
   if (payload.targetUserId !== game.user.id) return;
@@ -2245,7 +2255,7 @@ async function onCoveragePrompt(payload) {
     deciderName: game.user.name
   });
 
-  emitSocket({
+  await sendActionRequest({
     type: "coverageResponse",
     gmUserId: payload.gmUserId,
     requestId: payload.requestId,
@@ -2257,7 +2267,7 @@ async function onCoveragePrompt(payload) {
 async function onRollPrompt(payload) {
   if (payload.targetUserId !== game.user.id) return;
 
-  emitSocket({
+  await sendActionRequest({
     type: "rollPromptAck",
     gmUserId: payload.gmUserId,
     requestId: payload.requestId,
@@ -2281,6 +2291,8 @@ async function onRollPrompt(payload) {
     const roll = await requestLocalUserRoll({
       formula: payload.formula,
       actor,
+      facility: payload.facilityUuid ? await fromUuid(payload.facilityUuid) : null,
+      shared: payload.shared,
       facilityName: payload.facilityName,
       rollLabel: payload.rollLabel
     });
@@ -2295,7 +2307,7 @@ async function onRollPrompt(payload) {
     });
   }
 
-  emitSocket({
+  await sendActionRequest({
     type: "rollResponse",
     gmUserId: payload.gmUserId,
     requestId: payload.requestId,
@@ -2323,9 +2335,10 @@ function onCoverageResponse(payload) {
   if (payload.gmUserId !== game.user.id) return;
   const pending = pendingCoverageRequests.get(payload.requestId);
   if (!pending || pending.targetUserId !== payload.userId) return;
+  const eligible=getPreferredCoverageUser(pending.actor,pending.facility)?.id===payload.userId;
   clearTimeout(pending.timeout);
   pending.resolve({
-    choice: String(payload.choice ?? "decline"),
+    choice: eligible ? String(payload.choice ?? "decline") : "decline",
     userId: payload.userId,
     timedOut: false
   });
@@ -2344,15 +2357,13 @@ function onRollResponse(payload) {
   });
 }
 
-export function registerCoveragePromptSocket() {
-  if (socketRegistered || !game.socket) return;
-  socketRegistered = true;
-  game.socket.on(SOCKET_NAMESPACE, async payload => {
-    if (!payload || (typeof payload !== "object")) return;
-    if (payload.type === "coveragePrompt") await onCoveragePrompt(payload);
-    else if (payload.type === "coverageResponse") onCoverageResponse(payload);
-    else if (payload.type === "rollPrompt") await onRollPrompt(payload);
-    else if (payload.type === "rollPromptAck") onRollPromptAck(payload);
-    else if (payload.type === "rollResponse") onRollResponse(payload);
-  });
+export function receiveTurnPrompt(payload) {
+  if (payload.type === "coveragePrompt") return onCoveragePrompt(payload);
+  if (payload.type === "rollPrompt") return onRollPrompt(payload);
+}
+
+export function receiveTurnResponse(payload) {
+  if (payload.type === "coverageResponse") onCoverageResponse(payload);
+  else if (payload.type === "rollPromptAck") onRollPromptAck(payload);
+  else if (payload.type === "rollResponse") onRollResponse(payload);
 }

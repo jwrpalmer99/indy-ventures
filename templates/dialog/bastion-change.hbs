@@ -1,0 +1,8 @@
+<div class="iv-picker">
+<h3 title="{{titleId}}">{{title}}</h3><p>{{detail}}</p>
+{{#each lines}}<p title="{{tip}}">{{#if text}}{{text}}{{else}}{{this}}{{/if}}</p>{{/each}}
+{{#each choices}}<label>{{label}}<select name="{{key}}" data-iv-actor>
+<option value="">{{blank}}</option>
+{{#each options}}<option value="{{id}}" title="{{tip}}" {{#if selected}}selected{{/if}}>{{label}}</option>{{/each}}
+</select></label>{{/each}}
+</div>

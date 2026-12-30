@@ -1,3 +1,6 @@
+import {act,chooseActor,eligible} from "./bastions/characters.js";
+import {registry,sleeping} from "./bastions/registry.js";
+import {canClaim} from "./bastions/rewards.js";
 import { pendingSettlement, serializeWrites, settle, assertAvailable, updateCurrency, sendActionRequest } from "./settlement.js";
 import { MODULE_ID } from "./constants.js";
 import { grantBoonReward } from "./chat.js";
@@ -146,6 +149,11 @@ function getFacilityData(facility) {
         costGp: Math.max(asInt(entry.costGp, 0), 0),
         rewardGp: Math.max(asInt(entry.rewardGp, 0), 0),
         rewardsAvailable: Math.max(asInt(entry.rewardsAvailable, 1), 1),
+        starter: entry.starter ?? null,
+        startedTurnId: entry.startedTurnId ?? "",
+        claims: entry.claims ?? entry.claimedUserIds ?? [],
+        holds: entry.holds ?? [],
+        excluded: entry.excluded ?? [],
         claimedUserIds: Array.isArray(entry.claimedUserIds) ? entry.claimedUserIds.map(String).filter(Boolean) : [],
         remainingTurns: Math.max(asInt(entry.remainingTurns, 0), 0),
         totalTurns: Math.max(asInt(entry.totalTurns, entry.remainingTurns ?? 1), 1),
@@ -227,9 +235,17 @@ async function saveRoomConfig(facility, root) {
   facility.actor?.sheet?.render(false);
 }
 
-async function startBoon(facility, index, key, requestingUser = game.user, { delegate = true, notify = true } = {}) {
+async function startBoon(facility, index, key, requestingUser = game.user, { delegate = true, notify = true, identity, acting } = {}) {
+  if (registry() && !acting) {
+    if (delegate) identity=await chooseActor(facility,"Pay from character",null);
+    if (delegate && !identity) return;
+    if (!delegate || !shouldDelegateSharedBoonAction(facility)) {
+      return act(facility,requestingUser,identity,"startBoon",character =>
+        startBoon(facility,index, key,requestingUser,{delegate:false,notify,acting:character}));
+    }
+  }
   if (delegate && shouldDelegateSharedBoonAction(facility)) {
-    return requestSharedBoonAction("startStandardBoon", facility, { boonIndex: index, boonKey: key });
+    return requestSharedBoonAction("startStandardBoon", facility, { identity, boonIndex: index, boonKey: key });
   }
   const actor = facility.actor;
   if (!canUseStandardBoons(actor, requestingUser)) {
@@ -262,7 +278,7 @@ async function startBoon(facility, index, key, requestingUser = game.user, { del
         required: boon.hirelingsRequired
       }, notify);
     }
-    const costActor = getBoonCostActor(actor, requestingUser);
+    const costActor = acting ?? getBoonCostActor(actor, requestingUser);
     if (boon.costGp && !costActor) {
       return actionResult(false, "warn", "INDYVENTURES.StandardBoons.NoStartingCharacter", {}, notify);
     }
@@ -287,7 +303,7 @@ async function startBoon(facility, index, key, requestingUser = game.user, { del
         costGp: boon.costGp,
         rewardGp: boon.rewardGp,
         rewardsAvailable: boon.rewardsAvailable,
-        claimedUserIds: [],
+        starter: acting?.uuid ?? null, claims: [], excluded: [], claimedUserIds: [],
         startedTurnId: turnId,
         remainingTurns: boon.turns,
         totalTurns: boon.turns,
@@ -328,9 +344,17 @@ async function startBoon(facility, index, key, requestingUser = game.user, { del
   });
 }
 
-async function collectBoon(facility, id, requestingUser = game.user, { delegate = true, notify = true } = {}) {
+async function collectBoon(facility, id, requestingUser = game.user, { delegate = true, notify = true, identity, acting } = {}) {
+  if (registry() && !acting) {
+    if (delegate) identity=await chooseActor(facility,"Collect as",getFacilityData(facility).active.find(entry=>entry.id===id));
+    if (delegate && !identity) return;
+    if (!delegate || !shouldDelegateSharedBoonAction(facility)) {
+      return act(facility,requestingUser,identity,"collectBoon",character =>
+        collectBoon(facility,id,requestingUser,{delegate:false,notify,acting:character}));
+    }
+  }
   if (delegate && shouldDelegateSharedBoonAction(facility)) {
-    return requestSharedBoonAction("collectStandardBoon", facility, { boonId: id });
+    return requestSharedBoonAction("collectStandardBoon", facility, { identity, boonId: id });
   }
   const actor = facility.actor;
   if (!canUseStandardBoons(actor, requestingUser)) {
@@ -344,27 +368,29 @@ async function collectBoon(facility, id, requestingUser = game.user, { delegate 
     const boon = data.active.find(entry => entry.id === id);
     if (!boon || !boon.complete) return actionResult(false, "warn", "", {}, notify);
     const sharedBastion = isSharedBastionActor(actor);
-    const claimedUserIds = Array.isArray(boon.claimedUserIds) ? boon.claimedUserIds.map(String).filter(Boolean) : [];
+    const claimedUserIds = boon.claims;
+    const claimant = acting?.uuid ?? requestingUser.id;
+    if (sharedBastion && !canClaim(boon, claimant)) return actionResult(false,"warn","INDYVENTURES.StandardBoons.AlreadyCollected",{},notify);
     const restrictToOnePerPlayer = boon.restrictToOnePerPlayer !== false;
-    if (sharedBastion && restrictToOnePerPlayer && claimedUserIds.includes(requestingUser.id)) {
+    if (sharedBastion && restrictToOnePerPlayer && claimedUserIds.includes(claimant)) {
       return actionResult(false, "warn", "INDYVENTURES.StandardBoons.AlreadyCollected", {}, notify);
     }
     const claimCount = boonClaimCount(boon, sharedBastion);
     if (claimedUserIds.length >= boon.rewardsAvailable || claimCount <= 0) {
       return actionResult(false, "warn", "INDYVENTURES.StandardBoons.NoRewardsRemaining", {}, notify);
     }
-    const rewardActor = getBoonRewardActor(actor, requestingUser);
+    const rewardActor = acting ?? getBoonRewardActor(actor, requestingUser);
     if (!rewardActor) {
       return actionResult(false, "warn", "INDYVENTURES.StandardBoons.NoCollectingCharacter", {}, notify);
     }
     const gpReward = boon.rewardGp * claimCount;
     let rewardName;
     const nextClaimedUserIds = sharedBastion
-      ? (restrictToOnePerPlayer ? Array.from(new Set([...claimedUserIds, requestingUser.id])) : [...claimedUserIds, requestingUser.id])
+      ? [...claimedUserIds, claimant]
       : [];
     const nextActive = !sharedBastion || nextClaimedUserIds.length >= boon.rewardsAvailable
       ? data.active.filter(entry => entry.id !== id)
-      : data.active.map(entry => entry.id === id ? { ...entry, claimedUserIds: nextClaimedUserIds } : entry);
+      : data.active.map(entry => entry.id === id ? { ...entry, claims: nextClaimedUserIds, claimedUserIds: [...entry.claimedUserIds, requestingUser.id] } : entry);
     await settle(facility, {
       action: "collect", boon: id, name: boon.name, recipient: rewardActor.uuid,
       player: requestingUser.id, gp: gpReward, quantity: claimCount, reward: boon.rewardUuid
@@ -414,9 +440,17 @@ async function confirmCancelBoon(boonName) {
   return window.confirm(game.i18n.format("INDYVENTURES.StandardBoons.CancelContent", { boon: boonName }));
 }
 
-async function cancelBoon(facility, id, requestingUser = game.user, { delegate = true, notify = true } = {}) {
+async function cancelBoon(facility, id, requestingUser = game.user, { delegate = true, notify = true, identity, acting } = {}) {
+  if (registry() && !acting) {
+    if (delegate) identity=await chooseActor(facility,"Cancel as",null);
+    if (delegate && !identity) return;
+    if (!delegate || !shouldDelegateSharedBoonAction(facility)) {
+      return act(facility,requestingUser,identity,"cancelBoon",character =>
+        cancelBoon(facility,id,requestingUser,{delegate:false,notify,acting:character}));
+    }
+  }
   if (delegate && shouldDelegateSharedBoonAction(facility)) {
-    return requestSharedBoonAction("cancelStandardBoon", facility, { boonId: id });
+    return requestSharedBoonAction("cancelStandardBoon", facility, { identity, boonId: id });
   }
   const actor = facility.actor;
   if (!canUseStandardBoons(actor, requestingUser)) {
@@ -451,9 +485,17 @@ async function confirmDeleteBoon(boonName) {
   return window.confirm(game.i18n.format("INDYVENTURES.StandardBoons.DeleteContent", { boon: boonName }));
 }
 
-async function deleteCompletedBoon(facility, id, requestingUser = game.user, { delegate = true, notify = true } = {}) {
+async function deleteCompletedBoon(facility, id, requestingUser = game.user, { delegate = true, notify = true, identity, acting } = {}) {
+  if (registry() && !acting) {
+    if (delegate) identity=await chooseActor(facility,"Delete as",null);
+    if (delegate && !identity) return;
+    if (!delegate || !shouldDelegateSharedBoonAction(facility)) {
+      return act(facility,requestingUser,identity,"deleteCompletedBoon",character =>
+        deleteCompletedBoon(facility,id,requestingUser,{delegate:false,notify,acting:character}));
+    }
+  }
   if (delegate && shouldDelegateSharedBoonAction(facility)) {
-    return requestSharedBoonAction("deleteCompletedStandardBoon", facility, { boonId: id });
+    return requestSharedBoonAction("deleteCompletedStandardBoon", facility, { identity, boonId: id });
   }
   const actor = facility.actor;
   if (!requestingUser?.isGM) {
@@ -592,9 +634,9 @@ function renderFacilityPanel(actor, facility, element, editMode = false) {
         const hirelingStatus = !entry.complete && entry.hirelingsRequired
           ? game.i18n.format("INDYVENTURES.StandardBoons.Hirelings", { count: entry.hirelingsRequired })
           : "";
-        const claimed = Array.isArray(entry.claimedUserIds) ? entry.claimedUserIds.length : 0;
+        const claimed = entry.claims.length;
         const claimsLeft = Math.max(entry.rewardsAvailable - claimed, 0);
-        const userClaimed = sharedBastion && entry.restrictToOnePerPlayer !== false && entry.claimedUserIds?.includes?.(game.user.id) === true;
+        const userClaimed = sharedBastion && registry() ? !eligible(facility,entry).length : sharedBastion && entry.restrictToOnePerPlayer !== false && entry.claimedUserIds?.includes?.(game.user.id) === true;
         const claimStatus = sharedBastion && entry.complete
           ? game.i18n.format("INDYVENTURES.StandardBoons.Claims", { claimed, total: entry.rewardsAvailable })
           : "";
@@ -755,6 +797,7 @@ function renderActorPanel(root, actor, editMode = false) {
 
 export function renderStandardBastionBoons(sheet, html) {
   const actor = sheet?.document ?? sheet?.actor;
+  if(sleeping(actor))return;
   if (actor?.documentName !== "Actor" || actor.type !== "character") return;
   const root = resolveHtmlRoot(sheet, html);
   if (!root) return;
@@ -772,6 +815,7 @@ export function renderStandardBastionBoons(sheet, html) {
 }
 
 export async function processStandardBoonTurn(actor, turnId) {
+  if(sleeping(actor))return 0;
   if (!game.user?.isGM || !actor || actor.type !== "character") return 0;
   let changed = 0;
   const actorData = getActorData(actor);
@@ -821,28 +865,28 @@ export async function onStandardBoonActionRequest(payload) {
         Number(payload.buttonData?.boonIndex),
         payload.buttonData?.boonKey,
         requestingUser,
-        { delegate: false, notify: false }
+        { delegate: false, notify: false, identity: payload.buttonData?.identity }
       );
     } else if (payload.action === "collectStandardBoon") {
       result = await collectBoon(
         facility,
         payload.buttonData?.boonId,
         requestingUser,
-        { delegate: false, notify: false }
+        { delegate: false, notify: false, identity: payload.buttonData?.identity }
       );
     } else if (payload.action === "cancelStandardBoon") {
       result = await cancelBoon(
         facility,
         payload.buttonData?.boonId,
         requestingUser,
-        { delegate: false, notify: false }
+        { delegate: false, notify: false, identity: payload.buttonData?.identity }
       );
     } else if (payload.action === "deleteCompletedStandardBoon") {
       result = await deleteCompletedBoon(
         facility,
         payload.buttonData?.boonId,
         requestingUser,
-        { delegate: false, notify: false }
+        { delegate: false, notify: false, identity: payload.buttonData?.identity }
       );
     } else {
       result = actionResult(false, "warn", "INDYVENTURES.SharedBastion.ActionFailed", {}, false);

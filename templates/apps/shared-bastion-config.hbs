@@ -1,132 +1,82 @@
-<form class="indy-shared-bastion-form" data-indy-shared-bastion-form>
-  <p class="hint">{{ localize "INDYVENTURES.SharedBastion.Help" }}</p>
-
-  <fieldset class="card">
-    <legend>{{ localize "INDYVENTURES.SharedBastion.Basics" }}</legend>
-
-    <div class="form-group">
-      <label>{{ localize "INDYVENTURES.SharedBastion.Enabled" }}</label>
-      <div class="form-fields">
-        <input type="checkbox" name="enabled" {{ checked config.enabled }}>
+<div class="iv-manager" data-revision="{{revision}}">
+{{#if migration}}
+  <h3>{{localize "INDYVENTURES.Manager.Migration"}}</h3>
+  <p>Review the existing host, members and paid claims. Existing documents stay on the host. The original settings are kept for recovery.</p>
+  <button type="button" data-action="manage" data-op="migrate">Review migration</button>
+{{else}}
+  {{#each pending}}
+    <section class="iv-alert">
+      <strong>{{title}}</strong><p title="{{tip}}">{{detail}}</p>
+      <button type="button" data-action="manage" data-op="resume" data-id="{{id}}">Review and resume</button>
+    </section>
+  {{/each}}
+  {{#if selected}}
+  {{#with selected}}
+    <div class="iv-line"><button type="button" data-action="manage" data-op="back"><i class="fa-solid fa-chevron-left"></i> All bastions</button>
+    <button type="button" data-action="manage" data-op="open" data-host="{{host}}">Open sheet</button></div>
+    <h3 title="{{host}}">{{actorName}}</h3>
+    <form autocomplete="off">
+      <div class="iv-line">
+      <label>Location<input name="location" value="{{location}}" placeholder="Use actor name"></label>
+      <label>Level policy<select name="mode">{{selectOptions modes selected=mode}}</select></label>
+      <label>Manual level<input name="manual" type="number" min="0" step="1" value="{{manual}}" placeholder="Actor level"></label>
       </div>
-      <p class="hint">{{ localize "INDYVENTURES.SharedBastion.EnabledHint" }}</p>
-    </div>
-
-    <div class="form-group">
-      <label>{{ localize "INDYVENTURES.SharedBastion.Actor" }}</label>
-      <div class="form-fields">
-        <select name="actorUuid">
-          {{ selectOptions actorOptions selected=config.actorUuid localize=false }}
-        </select>
-        {{#if actor}}
-          <button type="button" data-action="openActor">
-            <i class="fas fa-up-right-from-square" inert></i>
-            {{ localize "INDYVENTURES.SharedBastion.OpenActor" }}
-          </button>
-        {{/if}}
+      <p>Effective level {{level}}. Automatic policies retain the highest level reached.</p>
+      <label><input type="checkbox" name="sync" {{checked sync}}> Sync actor ownership</label>
+      <h4>Members</h4>
+      {{#each rosterRows}}
+      <div class="iv-line"><span title="{{id}}">{{label}}</span>
+        <select name="role-{{id}}" aria-label="Member access">{{selectOptions ../rolesList selected=access}}</select>
+        <button type="button" data-action="manage" data-op="depart" data-id="{{id}}">Leave or transfer</button>
       </div>
-      <p class="hint">{{ localize "INDYVENTURES.SharedBastion.ActorHint" }}</p>
-    </div>
-
-    <div class="form-group">
-      <label>{{ localize "INDYVENTURES.SharedBastion.DefaultPermission" }}</label>
-      <div class="form-fields">
-        <select name="defaultPermission">
-          {{ selectOptions permissionOptions selected=config.defaultPermission localize=false }}
-        </select>
-      </div>
-      <p class="hint">{{ localize "INDYVENTURES.SharedBastion.DefaultPermissionHint" }}</p>
-    </div>
-
-    <div class="form-group">
-      <label>{{ localize "INDYVENTURES.SharedBastion.SyncActorOwnership" }}</label>
-      <div class="form-fields">
-        <input type="checkbox" name="syncActorOwnership" {{ checked config.syncActorOwnership }}>
-      </div>
-      <p class="hint">{{ localize "INDYVENTURES.SharedBastion.SyncActorOwnershipHint" }}</p>
-    </div>
-
-    <div class="form-group">
-      <label>{{ localize "INDYVENTURES.SharedBastion.LimitGlobalAdvance" }}</label>
-      <div class="form-fields">
-        <input type="checkbox" name="limitGlobalAdvance" {{ checked config.limitGlobalAdvance }}>
-      </div>
-      <p class="hint">{{ localize "INDYVENTURES.SharedBastion.LimitGlobalAdvanceHint" }}</p>
-    </div>
-  </fieldset>
-
-  <fieldset class="card">
-    <legend>{{ localize "INDYVENTURES.SharedBastion.FacilitySlots" }}</legend>
-    <p class="hint">{{ localize "INDYVENTURES.SharedBastion.FacilitySlotsHint" }}</p>
-
-    <div class="form-group">
-      <label>{{ localize "INDYVENTURES.SharedBastion.FacilitySlotsEnabled" }}</label>
-      <div class="form-fields">
-        <input type="checkbox" name="facilitySlots.enabled" {{ checked config.facilitySlots.enabled }}>
-      </div>
-      <p class="hint">{{ localize "INDYVENTURES.SharedBastion.FacilitySlotsEnabledHint" }}</p>
-    </div>
-
-    <div class="form-group">
-      <label>{{ localize "INDYVENTURES.SharedBastion.NormalSpecialFacilitySlots" }}</label>
-      <div class="form-fields">
-        <input type="text" name="facilitySlots.normalSpecial" value="{{ config.facilitySlots.normalSpecial }}">
-      </div>
-    </div>
-
-    <div class="form-group">
-      <label>{{ localize "INDYVENTURES.SharedBastion.IndyVentureFacilitySlots" }}</label>
-      <div class="form-fields">
-        <input type="text" name="facilitySlots.ventureSpecial" value="{{ config.facilitySlots.ventureSpecial }}">
-      </div>
-    </div>
-  </fieldset>
-
-  <fieldset class="card">
-    <legend>{{ localize "INDYVENTURES.SharedBastion.UserPermissions" }}</legend>
-    <p class="hint">{{ localize "INDYVENTURES.SharedBastion.UserPermissionsHint" }}</p>
-
-    <table class="indy-shared-bastion-users">
-      <thead>
-        <tr>
-          <th>{{ localize "INDYVENTURES.SharedBastion.User" }}</th>
-          <th>{{ localize "INDYVENTURES.SharedBastion.PermissionColumn" }}</th>
-          <th>{{ localize "INDYVENTURES.SharedBastion.Effective" }}</th>
-        </tr>
-      </thead>
-      <tbody>
-        {{#each users}}
-          <tr>
-            <td>
-              {{ name }}
-              {{#unless active}}
-                <span class="hint">({{ localize "INDYVENTURES.SharedBastion.Inactive" }})</span>
-              {{/unless}}
-            </td>
-            <td>
-              <select name="user.{{ id }}">
-                {{ selectOptions ../userPermissionOptions selected=override localize=false }}
-              </select>
-            </td>
-            <td>{{ effectiveLabel }}</td>
-          </tr>
-        {{else}}
-          <tr>
-            <td colspan="3" class="hint">{{ localize "INDYVENTURES.SharedBastion.NoPlayers" }}</td>
-          </tr>
+      {{else}}<p>No members. Automatic advancement is paused.</p>{{/each}}
+      <label>Enrol a character<select name="add" data-iv-actor><option value="">No new member</option>{{#each add}}<option value="{{value}}" title="{{value}}">{{label}}</option>{{/each}}</select></label>
+      <p>Joining pauses the character’s personal bastion. New members start as Owners.</p>
+      <details><summary>Player access and observers</summary>
+        <div class="iv-line"><strong>Player</strong><strong>Guest access</strong><strong>Access cap</strong></div>
+        {{#each access}}
+          <div class="iv-line"><span>{{label}}</span>
+          <select name="guest-{{id}}" aria-label="Guest access">{{selectOptions @root.guestOptions selected=guest}}</select>
+          <select name="cap-{{id}}" aria-label="Maximum access">{{selectOptions ../rolesList selected=cap}}</select></div>
         {{/each}}
-      </tbody>
-    </table>
-  </fieldset>
-
-  <footer class="form-footer">
-    <button type="button" data-action="save">
-      <i class="fas fa-save" inert></i>
-      {{ localize "Save Changes" }}
-    </button>
-    <button type="button" data-action="cancel">
-      <i class="fas fa-times" inert></i>
-      {{ localize "Cancel" }}
-    </button>
-  </footer>
-</form>
+      </details>
+      <details><summary>Facility slot overrides</summary>
+        <label>Split slots<select name="split">{{selectOptions @root.splitOptions selected=@root.split}}</select></label>
+        <div class="iv-line"><label>Normal<input name="normal" value="{{slots.normalSpecial}}" placeholder="Use default"></label><label>Venture<input name="venture" value="{{slots.ventureSpecial}}" placeholder="Use default"></label></div>
+      </details>
+      <div class="iv-line"><button type="button" data-action="manage" data-op="save" class="iv-primary">Save bastion</button>
+      <button type="button" data-action="manage" data-op="remove">Remove registration…</button></div>
+    </form>
+  {{/with}}
+  {{else}}
+  {{#if gm}}
+    <div class="iv-line"><button type="button" data-action="manage" data-op="advance" class="iv-primary">Advance all</button>
+    <button type="button" data-action="manage" data-op="choose">{{localize "INDYVENTURES.Manager.Choose"}}</button></div>
+    {{#if defaults.sharedOnly}}<p class="iv-alert">Shared-only advancement is on. Change it in Turn and slot defaults.</p>{{/if}}
+  {{/if}}
+  {{#each list}}
+    <section class="iv-site">
+      <div class="iv-line"><strong title="{{host}}">{{title}}</strong><span>Level {{level}} · {{mode}}</span></div>
+      <p>{{#each roster}}<span title="{{id}}">{{label}}</span>{{#unless @last}}, {{/unless}}{{/each}}</p>{{#if warning}}<p class="iv-alert">{{warning}}</p>{{/if}}
+      <div class="iv-line">
+        <button type="button" data-action="manage" data-op="open" data-host="{{host}}">Open sheet</button>
+        {{#if @root.gm}}<button type="button" data-action="manage" data-op="edit" data-host="{{host}}">Manage</button>{{/if}}
+      </div>
+    </section>
+  {{else}}<p>No shared bastions available.</p>{{/each}}
+  {{#if gm}}
+    <form autocomplete="off">
+      <label>Dedicated character actor<select name="host" data-iv-actor><option value="">Choose a host</option>{{#each hosts}}<option value="{{value}}" title="{{value}}">{{label}}</option>{{/each}}</select></label>
+      <button type="button" data-action="manage" data-op="register">Register or restore bastion</button>
+      <details><summary>Turn and slot defaults</summary>
+        <label><input type="checkbox" name="ask" {{checked defaults.ask}}> Choose bastions every turn</label>
+        <label><input type="checkbox" name="sharedOnly" {{checked defaults.sharedOnly}}> Advance shared bastions only by default</label>
+        <label><input type="checkbox" name="enabled" {{checked defaults.slots.enabled}}> Split special facility slots</label>
+        <div class="iv-line"><label>Normal<input name="normal" placeholder="5:2, 9:4, 13:5, 17:6" value="{{defaults.slots.normalSpecial}}"></label><label>Venture<input name="venture" placeholder="5:0" value="{{defaults.slots.ventureSpecial}}"></label></div>
+        <button type="button" data-action="manage" data-op="defaults">Save defaults</button>
+      </details>
+    </form>
+  {{/if}}
+  {{/if}}
+{{/if}}
+</div>

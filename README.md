@@ -2,7 +2,9 @@
 
 Indy Ventures adds business-style ventures to D&D5e bastions in Foundry VTT. A bastion can run an apothecary, tavern, cult, workshop, or other venture, earn or lose gold each bastion turn, and spend venture treasury on configurable rewards.
 
-The module works inside the existing D&D5e bastion experience. You still build and manage bastion facilities on character sheets; Indy Ventures adds automation, rewards, and optional shared-bastion support.
+Build and manage facilities on D&D5e character sheets. You can run personal bastions, shared bastions, or both in the same world.
+
+[Set up shared bastions with screenshots](docs/screenshots/shared-bastions/README.md) · [Advance a turn](#advancing-a-bastion-turn) · [Upgrade from one shared bastion](#migration-and-recovery)
 
 <img width="1486" height="695" alt="venture_image" src="https://github.com/user-attachments/assets/3b92fa94-5793-448f-a28a-7ffa9259cf53" />
 
@@ -20,24 +22,24 @@ The module works inside the existing D&D5e bastion experience. You still build a
 - Venture treasury, growth, setbacks, and failure tracking.
 - Boons that players can buy from venture treasury.
 - Example venture facilities in the **Indy Ventures** compendium folder.
-- Optional shared bastion support for parties that manage one bastion together.
+- Multiple shared bastions alongside personal bastions, with a shared roster and separate funds for each site.
 - Optional separate slot limits for normal special facilities and Indy Venture facilities.
 - A dedicated **Shared Bastion Sheet** for shared bastion actors.
 
 ## GM Setup
 
 1. Enable D&D5e bastions in the D&D5e system settings.
-2. Make sure the bastion actor can use bastions. For shared bastions, a GM can set the **Bastion Level** on the shared bastion sheet instead of adding character class levels.
+2. Make sure the bastion actor can use bastions. For shared bastions, a GM can set a **Manual level** under **Manage bastion** instead of adding character class levels.
 3. Add a special facility to the bastion.
 4. Open the facility item and go to **Details -> Venture Automation**.
 5. Check **Enable Venture**.
 6. Set the venture name, profit die, loss die, GP per point, and growth options.
 7. Click **Open Boon Editor** to add rewards players can buy with venture treasury.
-8. Advance a bastion turn as normal.
+8. [Advance a bastion turn](#advancing-a-bastion-turn) when the party is ready.
 
 The module includes example venture facilities in **Compendium Packs -> Indy Ventures -> Venture Facilities**. You can drag these into a bastion and adjust them for your campaign.
 
-A GM must be connected to process turns and player transactions. With multiple GMs online, one GM handles the writes. A player request uses a temporary whisper to that GM so Foundry can identify the sender. The module removes the request after processing it.
+A GM must be connected to process turns and player transactions. With multiple GMs online, one GM handles the writes. A player request uses a temporary whisper to that GM so Foundry can identify the sender. The module removes the request after processing it. Delegated roll and loss coverage prompts also use temporary whispers. Shared venture rolls respect room permissions and any narrower Foundry roll mode.
 
 Finishing an order during a calendar update does not count as a bastion turn. Advancing the party together ticks each timed reward once, even if a character also has a personal bastion.
 
@@ -65,9 +67,9 @@ In the boon editor, a GM can set:
 - When purchases are allowed. **Profit only** allows a gain or a break-even turn. **Loss only** allows a loss or a break-even turn. **Any time** works regardless of the result.
 - Optional boon groups, so several boons can share a purchase limit.
 
-Use the current turn's card for purchases and withdrawals. A failed venture keeps its venture slot and stops selling boons. Venture withdrawals go to the bastion actor, including the shared host. Ordinary venture items and single-character effects also go to that actor. Venture modifiers apply to the facility.
+Use the current turn's card for purchases and withdrawals. A failed venture keeps its venture slot and stops selling boons. A withdrawal or an individual reward goes to the chosen member on a shared site, or to the personal bastion owner. Venture purchases draw from the facility treasury. Venture modifiers apply to that facility. Automatic loss coverage uses the operating funds of the host, never a member selected at random.
 
-A party effect from a shared venture goes to player-owned characters assigned to players with at least Limited access to the shared bastion, including offline players. A personal venture's party effect goes to all player-owned characters except the shared host. The boon editor preserves existing party scope and custom reward icons.
+A shared party effect goes to that site's members, including offline characters. The boon editor preserves existing party scope and custom reward icons.
 
 ## Facility Boons
 
@@ -85,50 +87,62 @@ GM controls for facility boons are only shown while the bastion sheet is in edit
 
 Costs are paid from the starting character's currency and can auto-convert equivalent coins, such as platinum to gold. On a non-shared bastion, completed rewards are collected by the bastion owner character. If a boon grants multiple copies of an item, the module adds them as one stacked reward item instead of separate copies.
 
-On a shared bastion, the starting cost is paid by the requesting player's assigned character, not by the shared bastion actor. Completed rewards are also granted to the collecting player's assigned character. The GM can set a shared reward pool, such as 3 rewards for a bastion with 5 owners. By default, each player can collect once from that pool; on shared bastions the GM can turn off **Restrict rewards to 1 per player** for a boon so the same player can collect more than once until the reward pool is empty.
+On a shared bastion, confirm who pays when starting work and who receives a reward on collection. A character can normally collect once per completed order, even if several players control them. A player who controls two members can collect separately for each one. Clear **Limit shared rewards to one per character** to allow repeat claims while stock lasts.
 
-Players can start available facility boons from the bastion interface if they can manage the bastion. In-progress boons show their remaining bastion turns and can be cancelled before completion with confirmation. When a bastion turn advances, facility boon progress updates automatically; completed boons show a **Collect** button.
+Set a facility or bastion start limit to \`0\` for unlimited starts. Cancelling work frees its hirelings. The cost and the start still count for that turn.
 
-Set a facility or bastion start limit to `0` for unlimited starts. Cancelling work frees its hirelings. The cost and the start still count for that turn.
+## Shared Bastions
 
-## Shared Bastion
+The active GM can open **Configure Settings → Module Settings → Indy Ventures → Shared Bastions**. On a shared sheet in edit mode, **Manage bastion** opens the same editor. If you already use a shared bastion, [review the migration steps](#migration-and-recovery) before registering anything.
 
-Shared bastion mode is for campaigns where the party manages one bastion together instead of each player having a separate bastion.
+![Shared Bastions manager with separate rosters for the level 9 Sharn Workshop and level 6 Wroat Inn](docs/screenshots/shared-bastions/03-overview.jpg)
 
-Configure it from **Configure Settings -> Module Settings -> Indy Ventures -> Shared Bastion**.
+### Two towns and an apartment
 
-1. Choose the character actor that represents the shared bastion.
-2. Choose a default player permission.
-3. Set player overrides if needed.
-4. Turn on **Sync Actor Ownership** if players should use D&D5e's normal bastion controls.
-5. Turn on **Advance Only Shared Bastion** if the D&D5e advance button should advance only the shared bastion.
+1. Create a dedicated character actor for each site. Register **Sharn Workshop** and **Wroat Inn** separately. A host holds the site's facilities and funds and cannot also be a member.
+2. Open **Manage** and enrol Mira and Bren at Sharn, then Kara and Oren at Wroat. Click **Save bastion** after each enrolment. Leave Tess with her personal apartment.
+3. On a standard or Tidy sheet, a member's **Bastion** tab opens their shared site. A character can belong to one site at a time. Their personal orders, spending and progress pause until they leave. Tess still sees her apartment.
 
-If **Advance Only Shared Bastion** is on and the host is missing, advancement stops. Select a valid host before advancing again.
+[See the illustrated GM and player guide](docs/screenshots/shared-bastions/README.md) for enrolment, observer access, transfers and facility limits.
 
-When a GM chooses a new shared bastion actor, the shared default permission is set to `Owner`. Individual player overrides are left unchanged.
+### Advancing a bastion turn
 
-The shared bastion must be a real D&D5e character actor, but it does not need character class levels. GMs see a **Bastion Level** control at the top of the shared bastion sheet while the sheet is in edit mode. Set it to the party's bastion level, usually at least 5, and the module uses that fake level for bastion eligibility, facility search, and facility slot limits. If no fake level is set, the shared bastion falls back to the actor's real character level.
+Use **one** of these controls per turn. With the default settings, Sharn, Wroat and Tess's apartment each advance once. The four members' personal bastions stay paused.
 
-When shared bastion mode is enabled, the normal **Bastion** tab on a player character opens the shared bastion. The module does not add a second shared-bastion button.
+| GM control | What happens |
+| --- | --- |
+| D&D5e **Advance Bastion Turn** | Foundry asks for confirmation. Confirming runs the default selection unless you enabled **Choose bastions every turn**. |
+| Shared Bastions → **Advance all** | Review the list of eligible sites and click **Advance**. If you enabled the checklist for every turn, it opens instead. |
+| Shared Bastions → **Choose bastions** | Pick sites for this turn only and click **Advance selected**. Closing the checklist or submitting an empty selection skips the turn. |
 
-The selected shared bastion actor uses the **Shared Bastion Sheet**. This sheet focuses on the bastion view and hides the normal character tabs, ability sections, level details, inventory, and other character-sheet areas that are not needed for a party bastion. The GM does not normally need to select it manually; the module assigns it to the shared bastion actor when shared bastion settings are saved.
+![Only Wroat Inn is checked, leaving Sharn and the personal bastions unchanged](docs/screenshots/shared-bastions/06-choose-bastions.jpg)
 
-`tidy5e-sheet` is optional. If you use it, the module keeps the same shared bastion behavior on Tidy character sheets. The player character's existing Bastion tab opens the shared bastion, the shared bastion sheet can use Tidy's bastion controls when Tidy is the configured sheet/default, and split normal/Indy Venture facility slots are shown in the bastion view.
+Under **Turn and slot defaults**, **Choose bastions every turn** opens the checklist after Foundry's confirmation. **Advance shared bastions only by default** excludes personal sites from the default selection. You can still tick them manually. Migration preserves the old shared-only setting.
 
-### Shared Permissions
+By default, empty shared sites pause. You can select them explicitly. If an actor is missing, restore the original actor with its ID before editing the roster. With D&D5e calendar tracking enabled, the button reads **Maintain Bastion** and the calendar handles elapsed days.
 
-Shared bastion permissions control what each player can do:
+### Access and level
 
-- `None`: cannot see shared venture results.
-- `Limited`: can see shared venture results.
-- `Observer`: can see shared venture results.
-- `Owner`: can manage allowed ventures, answer venture prompts, buy boons, claim treasury, and, with ownership sync enabled, use normal D&D5e bastion controls.
+New members start as Owners. Lower a character's role or cap a player's access in **Manage**. Facility permissions can restrict access further. Grant a non-member Observer access under **Player access and observers**. They can open the site from Shared Bastions to inspect permitted results and progress. They cannot place orders, spend, claim or answer prompts. A GM can act for a named member. Check the selected character on cards and direct sheet actions.
 
-GMs can also set permissions on each individual venture facility. The player's actual access is capped by both permissions. For example, a player can be an Owner of the shared bastion but only an Observer on a specific venture.
+**Sync actor ownership** manages the host's native Foundry permissions. Native controls use player ownership. Indy transactions also check the chosen character. If you turn sync off, review the host's permissions in Foundry, including any manual grants. Removing a grant preserves later manual changes.
 
-Shared facilities with different audiences produce separate summary cards. Changing access affects future cards and updates. It cannot recall information already delivered.
+**Manual** uses the specified level or the host's character level when blank. **Highest**, **Lowest** and **Average** use all members, with averages rounded down. Automatic policies keep the highest effective level reached, even after departures or switching between automatic policies. To lower it deliberately, save a lower Manual level before switching back. Facilities remain in place. Override the default slot tables under **Facility slot overrides**.
 
-When the shared host changes or sharing is disabled, Indy Ventures restores the sheet and ownership entries it recorded, leaving subsequent manual edits alone. Check the former host manually for grants made before this tracking was installed.
+### Leaving and removing a site
+
+Choose **Leave or transfer** to preview the consequences. A character leaving Sharn forfeits the cost of any unfinished facility boons they started there. Those orders are cancelled and hirelings released. Completed rewards stay at Sharn. The departing character loses any further claims on those particular rewards, even after returning. Already collected rewards stay with their recipients. A later order is a new pool. Any current member without a forfeiture can claim remaining stock subject to the claim limit, even if they joined after completion.
+
+Leaving resumes personal progress without catch-up. A transfer goes directly to the destination. Funds, facilities and orders stay at their original site. **Remove registration** previews all departures and pauses the host. Registering that same actor restores its level, facilities, balances and remaining stock. Enrol members again explicitly. Prior claims and forfeitures still count.
+
+### Migration and recovery
+
+Back up your world first. If sharing was enabled, the active GM reviews the old host, owners and prior claims before migration. Correct proposed assignments or choose to skip enrolment. Map every historical claimant to a character. Each paid claim consumes stock, even when two map to one character. Leave an unknown starter blank to keep the order as site work. Cancelling before migration keeps the old configuration. The manager can reopen the review.
+
+The module retains the legacy setting and an original snapshot of the configuration and affected orders in the hidden world setting `indy-ventures.bastionBackup`. Use this snapshot for comparison during repair. Restore a full world backup for a full rollback. During an interrupted migration the affected sites pause. Resume the same migration with the same assignments. If all changes were saved and only the completion record was interrupted, the active GM can finish it without converting the rooms again. A previously enabled shared-only turn restriction remains on until you clear it in **Turn and slot defaults**.
+
+For an interrupted departure or turn, use **Review and resume**. Check the indicated site's order progress, payments, effects and chat messages against native turn history where available. Finish missing work manually before marking an uncertain step complete. Verified steps are skipped on resume. Do not start another batch to repair one site.
+
 
 ## Facility Slots
 
@@ -155,7 +169,7 @@ Basic facilities are left to normal D&D5e behavior.
 - **Hide Venture Hirelings**: hide hireling slots on venture-enabled facilities.
 - **Coverage Prompt Timeout**: how long to wait for a player to answer deficit prompts.
 - **Roll Prompt Timeout**: how long to wait for delegated venture rolls before the GM is prompted.
-- **Shared Bastion**: open the shared bastion configuration window.
+- **Shared Bastions** opens the site manager and turn controls.
 - **Enable Debug Logging**: show detailed console logs for troubleshooting.
 
 ## Turn Results

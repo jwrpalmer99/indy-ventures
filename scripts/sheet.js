@@ -1,3 +1,4 @@
+import { isMigrationWrite } from "./bastions/migration.js";
 import { acknowledgeSettlement, pendingSettlement } from "./settlement.js";
 import { DICE_STEPS, MODULE_ID, SETTINGS, TEMPLATE_PATHS } from "./constants.js";
 import {
@@ -1736,6 +1737,7 @@ export function registerFacilitySheetHooks() {
       return false;
     }
     if (isSharedBastionActor(item.actor)
+      && !(game.user.isGM && isMigrationWrite(item, change))
       && !canManageFacilityVenture(item)
       && foundry.utils.hasProperty(change, `flags.${MODULE_ID}`)) {
       ui.notifications.warn("INDYVENTURES.SharedBastion.NoManagePermission", { localize: true });
@@ -1793,12 +1795,7 @@ export function registerFacilitySheetHooks() {
 }
 
 export function registerModuleTemplates() {
-  return loadTemplates([
-    TEMPLATE_PATHS.facilityDetails,
-    TEMPLATE_PATHS.chatSummary,
-    TEMPLATE_PATHS.boonEditor,
-    TEMPLATE_PATHS.sharedBastionConfig
-  ]);
+  return loadTemplates(Object.values(TEMPLATE_PATHS));
 }
 
 export function registerModuleApi() {
