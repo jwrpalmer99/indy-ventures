@@ -26,18 +26,50 @@ export async function edit(store, revision, change, refresh) {
     throw error;
   }
 }
-export function name(actors, id) {
-  return (actors.get(id)?.name ?? "Missing actor") + " · " + id;
+// Build once per render. Never use a display label as a registry or form key.
+export function actorLabels(actors, sites = {}) {
+  const labels = new Map();
+  const groups = new Map();
+  const ids = new Set(actors.keys());
+  for (const site of Object.values(sites)) {
+    ids.add(site.host);
+    for (const id of site.members) ids.add(id);
+  }
+  for (const id of ids) {
+    const label = sites[id]?.location?.trim() || actors.get(id)?.name?.trim() || "Missing actor";
+    labels.set(id, label);
+    const key = label.normalize().toLowerCase();
+    if (!groups.has(key)) groups.set(key, []);
+    groups.get(key).push(id);
+  }
+  for (const group of groups.values()) {
+    if (group.length < 2) continue;
+    let length = 4;
+    const suffix = id => id.replace(/^Actor\./, "").slice(-length);
+    while (new Set(group.map(suffix)).size < group.length && group.some(id => id.length > length)) length++;
+    for (const id of group) labels.set(id, labels.get(id) + " · " + suffix(id));
+  }
+  return id => labels.get(id) ?? "Missing actor";
+}
+
+export function bindActorTips(root) {
+  for (const select of root.querySelectorAll("select[data-iv-actor]")) {
+    const update = () => { select.title = select.selectedOptions[0]?.title ?? ""; };
+    update();
+    select.onchange = update;
+  }
 }
 export function view(r, actors, host, users) {
+  const name = actorLabels(actors);
+  const title = actorLabels(actors, r.sites);
   const options = Array.from(actors.keys()).sort((l, h) =>
-    name(actors, l).localeCompare(name(actors, h)),
+    name(l).localeCompare(name(h)),
   );
   const list = Object.values(r.sites).map((site) => ({
     ...site,
-    title: site.location || name(actors, site.host),
+    title: title(site.host),
     level: siteLevel(site, actors),
-    roster: site.members.map((id) => name(actors, id)).join(", "),
+    roster: site.members.map(id => ({ id, label: name(id) })),
     warning:
       !actors.has(site.host) || site.members.some((id) => !actors.has(id))
         ? "Missing actor"
@@ -48,7 +80,7 @@ export function view(r, actors, host, users) {
   const free = options.filter((id) => route(r, id).kind === "personal");
   const site = list.find((s) => s.host === host);
   const choices = (ids) =>
-    ids.map((value) => ({ value, label: name(actors, value) }));
+    ids.map((value) => ({ value, label: name(value) }));
   return {
     revision: r.revision,
     defaults: r.defaults,
@@ -66,7 +98,7 @@ export function view(r, actors, host, users) {
     })),
     selected: site && {
       ...site,
-      actorName: name(actors, host),
+      actorName: name(host),
       sync: site.sync !== false,
       modes: {
         manual: "Manual",
@@ -77,7 +109,7 @@ export function view(r, actors, host, users) {
       rolesList: { 3: "Owner", 2: "Observer", 1: "Limited", 0: "None" },
       rosterRows: site.members.map((id) => ({
         id,
-        label: name(actors, id),
+        label: name(id),
         access: String(site.roles?.[id] ?? 3),
       })),
       add: choices(free),
@@ -105,6 +137,7 @@ export async function dialog(template, title, data, action, read) {
     window: { title },
     position: { width: 590 },
     rejectClose: false,
+    render: (event, app) => bindActorTips((app ?? event.target).element),
     content,
     ok: {
       label: action,
@@ -113,15 +146,15 @@ export async function dialog(template, title, data, action, read) {
   });
 }
 export async function chooseSites(r, eligible, actors, show = dialog) {
+  const name = actorLabels(actors);
+  const title = actorLabels(actors, r.sites);
   const entries = eligible.map((id) => {
     const site = r.sites[id];
     return {
       id,
-      label: site?.location || name(actors, id),
-      members: site
-        ? site.members.map((m) => name(actors, m)).join(", ") ||
-          "Empty shared bastion"
-        : "Personal",
+      label: title(id),
+      members: site?.members.map(member => ({ id: member, label: name(member) })),
+      fallback: site ? "Empty shared bastion" : "Personal",
       checked: site ? site.members.length > 0 : !r.defaults.sharedOnly,
     };
   });
@@ -130,7 +163,8 @@ export async function chooseSites(r, eligible, actors, show = dialog) {
     "Choose bastions",
     {
       entries,
-      missing: Object.keys(r.sites).filter((id) => !eligible.includes(id)),
+      missing: Object.keys(r.sites).filter(id => !eligible.includes(id))
+        .map(id => ({ id, label: title(id) })),
     },
     "Advance selected",
     (data) => data.getAll("host"),

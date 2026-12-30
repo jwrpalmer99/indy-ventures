@@ -1137,6 +1137,47 @@ test("native global adapter waits for per-site processing and one history write"
     game.settings = settings;
   }
 });
+test("native turn checklist skips cancelled and empty selections without writing history", async () => {
+  const [host] = setup();
+  const member = doc("member");
+  game.actors.set(member.id, member);
+  const original = game.dnd5e.bastion, settings = game.settings;
+  const api = foundry.applications.api;
+  const registry = JSON.stringify({
+    version: 2, revision: 1, defaults: { ask: true },
+    sites: { [host.uuid]: { host: host.uuid, members: [member.uuid] } },
+    dormant: {},
+  });
+  const answers = [null, []];
+  const unexpected = () => assert.fail("No turn or setting write expected");
+  game.settings = {
+    get: (m, k) => k === "bastionRegistry" ? registry : settings.get(m, k),
+    set: unexpected,
+  };
+  game.dnd5e.bastion = {
+    advanceAllBastions: unexpected,
+    advanceAllFacilities: unexpected,
+  };
+  foundry.applications.api = {
+    ...api,
+    DialogV2: {
+      prompt: async options => {
+        assert.equal(options.window.title, "Choose bastions");
+        return answers.shift();
+      },
+    },
+  };
+  try {
+    sh.patchDndBastionAdvance();
+    await game.dnd5e.bastion.advanceAllBastions();
+    await game.dnd5e.bastion.advanceAllBastions();
+    assert.equal(answers.length, 0);
+  } finally {
+    foundry.applications.api = api;
+    game.settings = settings;
+    game.dnd5e.bastion = original;
+  }
+});
 test("manager routes members only to their own site and guards sleeping facilities", async () => {
   const [a, f] = setup(),
     b = doc("b"),

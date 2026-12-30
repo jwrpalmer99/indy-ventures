@@ -6,7 +6,7 @@
 {{else}}
   {{#each pending}}
     <section class="iv-alert">
-      <strong>{{title}}</strong><p>{{detail}}</p>
+      <strong>{{title}}</strong><p title="{{tip}}">{{detail}}</p>
       <button type="button" data-action="manage" data-op="resume" data-id="{{id}}">Review and resume</button>
     </section>
   {{/each}}
@@ -14,7 +14,7 @@
   {{#with selected}}
     <div class="iv-line"><button type="button" data-action="manage" data-op="back"><i class="fa-solid fa-chevron-left"></i> All bastions</button>
     <button type="button" data-action="manage" data-op="open" data-host="{{host}}">Open sheet</button></div>
-    <h3>{{actorName}}</h3>
+    <h3 title="{{host}}">{{actorName}}</h3>
     <form autocomplete="off">
       <div class="iv-line">
       <label>Location<input name="location" value="{{location}}" placeholder="Use actor name"></label>
@@ -25,12 +25,12 @@
       <label><input type="checkbox" name="sync" {{checked sync}}> Sync actor ownership</label>
       <h4>Members</h4>
       {{#each rosterRows}}
-      <div class="iv-line"><span>{{label}}</span>
+      <div class="iv-line"><span title="{{id}}">{{label}}</span>
         <select name="role-{{id}}" aria-label="Member access">{{selectOptions ../rolesList selected=access}}</select>
         <button type="button" data-action="manage" data-op="depart" data-id="{{id}}">Leave or transfer</button>
       </div>
       {{else}}<p>No members. Automatic advancement is paused.</p>{{/each}}
-      <label>Enrol a character<select name="add"><option value="">No new member</option>{{#each add}}<option value="{{value}}">{{label}}</option>{{/each}}</select></label>
+      <label>Enrol a character<select name="add" data-iv-actor><option value="">No new member</option>{{#each add}}<option value="{{value}}" title="{{value}}">{{label}}</option>{{/each}}</select></label>
       <p>Joining pauses the character’s personal bastion. New members start as Owners.</p>
       <details><summary>Player access and observers</summary>
         <div class="iv-line"><strong>Player</strong><strong>Guest access</strong><strong>Access cap</strong></div>
@@ -56,8 +56,8 @@
   {{/if}}
   {{#each list}}
     <section class="iv-site">
-      <div class="iv-line"><strong>{{title}}</strong><span>Level {{level}} · {{mode}}</span></div>
-      <p>{{roster}}</p>{{#if warning}}<p class="iv-alert">{{warning}}</p>{{/if}}
+      <div class="iv-line"><strong title="{{host}}">{{title}}</strong><span>Level {{level}} · {{mode}}</span></div>
+      <p>{{#each roster}}<span title="{{id}}">{{label}}</span>{{#unless @last}}, {{/unless}}{{/each}}</p>{{#if warning}}<p class="iv-alert">{{warning}}</p>{{/if}}
       <div class="iv-line">
         <button type="button" data-action="manage" data-op="open" data-host="{{host}}">Open sheet</button>
         {{#if @root.gm}}<button type="button" data-action="manage" data-op="edit" data-host="{{host}}">Manage</button>{{/if}}
@@ -66,7 +66,7 @@
   {{else}}<p>No shared bastions available.</p>{{/each}}
   {{#if gm}}
     <form autocomplete="off">
-      <label>Dedicated character actor<select name="host"><option value="">Choose a host</option>{{#each hosts}}<option value="{{value}}">{{label}}</option>{{/each}}</select></label>
+      <label>Dedicated character actor<select name="host" data-iv-actor><option value="">Choose a host</option>{{#each hosts}}<option value="{{value}}" title="{{value}}">{{label}}</option>{{/each}}</select></label>
       <button type="button" data-action="manage" data-op="register">Register or restore bastion</button>
       <details><summary>Turn and slot defaults</summary>
         <label><input type="checkbox" name="ask" {{checked defaults.ask}}> Choose bastions every turn</label>

@@ -3,7 +3,7 @@ import {reconcile} from "./bastions/turns.js";
 import {emptyRegistry} from "./bastions/registry.js";
 import {register,previewExit,applyExit} from "./bastions/departures.js";
 import {prepareMigration,commitMigration} from "./bastions/migration.js";
-import {view,edit,dialog,name,chooseSites as picker} from "./bastions/manager.js";
+import {view,edit,dialog,actorLabels,bindActorTips,chooseSites as picker} from "./bastions/manager.js";
 import {advance,selectSites} from "./bastions/turns.js";
 import {recalculate,siteLevel,slots} from "./bastions/levels.js";
 import {worldStore,exclusive,saveRegistry} from "./bastions/operations.js";
@@ -572,7 +572,8 @@ export async function migrateLegacy(){
   if(registry())return finishMigrationReceipt();
   const actors=store.actors,plan=prepareMigration(store);
   if(!plan)return;
-  const options=Array.from(actors.keys()).filter(id=>id!==plan.host).map(id=>({id,label:name(actors,id)}));
+  const name=actorLabels(actors);
+  const options=Array.from(actors.keys()).filter(id=>id!==plan.host).map(id=>({id,tip:id,label:name(id)}));
   const choices=[];
   for(const key of ["members","claims","starters"]){
     for(const [id,value] of Object.entries(plan[key])){
@@ -585,7 +586,7 @@ export async function migrateLegacy(){
     }
   }
   const resuming=Boolean(pendingMigration());
-  const form=await review(resuming?"Resume migration":"Review migration",{title:name(actors,plan.host),choices,
+  const form=await review(resuming?"Resume migration":"Review migration",{title:name(plan.host),titleId:plan.host,choices,
     detail:resuming?"Resume the original assignments. Affected bastions are paused until migration completes.":"Review every owner and previous claim. Repeated claims retain their quantities. Leaving a starter blank keeps the work with the bastion."},"Migrate");
   if(!form)return;
   for(const key of ["members","claims","starters"])for(const id of Object.keys(plan[key]))plan[key][id]=form.get(key+"-"+id);
@@ -602,27 +603,31 @@ async function askAdvance(choose){
   if(choose||r.defaults.ask){
     selected=await chooseSites(r,eligible);
     if(!selected?.length)return;
-  }else if(!await review("Advance bastions",{title:"Advance all eligible bastions?",lines:selectSites(r,eligible).map(id=>name(characters(),id))},"Advance"))return;
+  }else{
+    const title=actorLabels(characters(),r.sites);
+    if(!await review("Advance bastions",{title:"Advance all eligible bastions?",lines:selectSites(r,eligible).map(id=>({text:title(id),tip:id}))},"Advance"))return;
+  }
   if(r.revision!==registry()?.revision)throw Error("Roster changed. Choose again.");
   await advanceSites(selected);
 }
 
 async function depart(store,r,site,member,remove){
   const actors=store.actors;
+  const name=actorLabels(actors),title=actorLabels(actors,r.sites);
   let target=null;
   if(!remove){
-    const pick=await review("Leave or transfer",{title:name(actors,member),choices:[{label:"Destination",key:"destination",
-      blank:"Leave and resume personal bastion",options:Object.keys(r.sites).filter(id=>id!==site.host).map(id=>({id,label:name(actors,id)}))}]},"Preview");
+    const pick=await review("Leave or transfer",{title:name(member),titleId:member,choices:[{label:"Destination",key:"destination",
+      blank:"Leave and resume personal bastion",options:Object.keys(r.sites).filter(id=>id!==site.host).map(id=>({id,tip:id,label:title(id)}))}]},"Preview");
     if(!pick)return;
     target=pick.get("destination")||null;
   }
   const exit=previewExit(r,site,remove?site.members:[member],target,actors,remove);
-  const lines=exit.members.map(id=>name(actors,id)+" → "+(target?name(actors,target):"Personal bastion"));
+  const lines=exit.members.map(id=>({text:name(id)+" → "+(target?title(target):"Personal bastion"),tip:target?id+" → "+target:id}));
   for(const change of exit.changes){
-    for(const entry of change.cancel)lines.push(name(actors,entry.starter)+" · "+entry.name+" · "+entry.remainingTurns+" turns left · "+entry.costGp+" GP forfeited · "+entry.hirelingsRequired+" hirelings released");
+    for(const entry of change.cancel)lines.push({tip:entry.starter,text:name(entry.starter)+" · "+entry.name+" · "+entry.remainingTurns+" turns left · "+entry.costGp+" GP forfeited · "+entry.hirelingsRequired+(entry.hirelingsRequired===1?" hireling released":" hirelings released")});
     for(const entry of change.lost)lines.push(change.name+" · "+entry.name+" · leaving members lose further claims on this reward.");
   }
-  const confirmed=await review(remove?"Remove registration":"Confirm departure",{title:name(actors,site.host),lines,
+  const confirmed=await review(remove?"Remove registration":"Confirm departure",{title:title(site.host),titleId:site.host,lines,
     detail:"No refunds. Unclaimed rewards stay here. "+(remove?"The host stays dormant until registered again.":"Collected rewards stay with their characters.")},
     remove?"Remove and pause":"Confirm departure");
   if(confirmed)await applyExit(store,exit);
@@ -630,14 +635,15 @@ async function depart(store,r,site,member,remove){
 async function resumeOperation(store,id){
   const op=store.read("operations")[id];
   if(!op||op.stage==="done")return;
+  const name=actorLabels(store.actors);
   if(op.exit){
-    if(await review("Resume departure",{title:name(store.actors,op.exit.source),lines:op.exit.members.map(id=>name(store.actors,id)),detail:"Finish the confirmed changes. Already updated rooms are skipped."},"Resume"))await applyExit(store,op.exit);
+    if(await review("Resume departure",{title:name(op.exit.source),titleId:op.exit.source,lines:op.exit.members.map(id=>({text:name(id),tip:id})),detail:"Finish the confirmed changes. Already updated rooms are skipped."},"Resume"))await applyExit(store,op.exit);
     return;
   }
   if(!op.batch)return;
   const entries=op.stage==="history"?[["history",{}]]:Object.entries(op.sites).filter(([,v])=>v.stage!=="done");
   for(const [host,v] of entries){
-    if(!await review("Reconcile interrupted turn",{title:host==="history"?"Turn history":name(store.actors,host),
+    if(!await review("Reconcile interrupted turn",{title:host==="history"?"Turn history":name(host),titleId:host==="history"?"":host,
       detail:"Check the native history, orders, claims, effects and payments. Complete missing work manually before marking this step done. This will not run it again.",
       lines:[v.stage,v.message,v.error].filter(Boolean)},"I verified completion"))return;
     await reconcile(store,id,host);
@@ -653,6 +659,10 @@ export class SharedBastionConfigApplication extends HandlebarsApplicationMixin(A
     tag:"section",window:{title:"INDYVENTURES.SharedBastion.ConfigTitle",resizable:true}
   };
   static PARTS={content:{template:TEMPLATE_PATHS.sharedBastionConfig}};
+  async _onRender(context,options){
+    await super._onRender(context,options);
+    bindActorTips(this.element);
+  }
   async _prepareContext(){
     const store=bastionStore(),r=registry(),gm=game.user.isGM;
     const data=view(r??emptyRegistry(),store.actors,gm?this.host:null,game.users);
@@ -670,8 +680,9 @@ export class SharedBastionConfigApplication extends HandlebarsApplicationMixin(A
     data.splitOptions={inherit:"Use defaults",yes:"Split",no:"Native"};
     const split=data.selected?.slots?.enabled;
     data.split=split==null?"inherit":split?"yes":"no";
+    const name=actorLabels(store.actors);
     data.pending=gm?Object.entries(store.read("operations")??{}).filter(([,op])=>op.stage!=="done"&&(op.exit||op.batch))
-      .map(([id,op])=>({id,title:op.exit?"Interrupted departure":"Turn in progress or interrupted",detail:op.blocked.map(id=>name(store.actors,id)).join(", ")})):[];
+      .map(([id,op])=>({id,title:op.exit?"Interrupted departure":"Turn in progress or interrupted",detail:op.blocked.map(name).join(", "),tip:op.blocked.join(", ")})):[];
     return data;
   }
   static async #manage(event,button){
