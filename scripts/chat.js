@@ -1,3 +1,5 @@
+import {act,chooseActor} from "./bastions/characters.js";
+import {registry} from "./bastions/registry.js";
 import { serializeWrites, settle, assertAvailable, updateCurrency, sendActionRequest } from "./settlement.js";
 import { MODULE_ID, SETTINGS, TEMPLATE_PATHS } from "./constants.js";
 import {
@@ -1151,7 +1153,7 @@ async function requestSharedVentureAction({
   message,
   facilityUuid,
   buttonData = {},
-  amount = null
+  amount = null, identity
 }) {
   const primaryGm = getPrimaryGmUser();
   if (!primaryGm) {
@@ -1171,6 +1173,7 @@ async function requestSharedVentureAction({
       requestId,
       gmUserId: primaryGm.id,
       action,
+      identity,
       messageUuid: message.uuid,
       messageId: message.id,
       facilityUuid,
@@ -1199,8 +1202,13 @@ async function executePurchaseBoon({
   message,
   buttonData,
   requestingUser = game.user,
-  notify = true
+  notify = true, identity, acting
 }) {
+  if (registry() && !acting) {
+    const room = await fromUuid(buttonData.facilityUuid);
+    return act(room, requestingUser, identity, "executePurchaseBoon", character =>
+      executePurchaseBoon({message, buttonData, requestingUser, notify, acting:character}));
+  }
   const facilityUuid = String(buttonData?.facilityUuid ?? "").trim();
   if (!facilityUuid) return errorResult(formatMessage("INDYVENTURES.SharedBastion.ActionFailed"), notify);
 
@@ -1326,12 +1334,12 @@ async function executePurchaseBoon({
         return errorResult(formatMessage("INDYVENTURES.Errors.BoonRewardMissing", { reward: boon.rewardUuid }), notify);
       }
       await settle(facility, {
-        action: "purchase", player: requestingUser.id, turnId, name: boon.name,
+        action: "purchase", recipient: acting?.uuid ?? actor.uuid, player: requestingUser.id, turnId, name: boon.name,
         gp: boon.cost, previousTreasury, reward: boon.rewardUuid, scope: boon.scope
       }, async stage => {
         await updateFacilityVenture(facility, config, state);
         await stage("grant reward");
-        rewardName = await grantBoonReward(actor, facility, boon, requestingUser);
+        rewardName = await grantBoonReward(acting ?? actor, facility, boon, requestingUser);
       });
     } else await updateFacilityVenture(facility, config, state);
 
@@ -1359,8 +1367,13 @@ async function executeClaimTreasury({
   facilityUuid,
   amount,
   requestingUser = game.user,
-  notify = true
+  notify = true, identity, acting
 }) {
+  if (registry() && !acting) {
+    const room = await fromUuid(facilityUuid);
+    return act(room, requestingUser, identity, "executeClaimTreasury", character =>
+      executeClaimTreasury({message, facilityUuid, amount, requestingUser, notify, acting:character}));
+  }
   const resolvedFacilityUuid = String(facilityUuid ?? "").trim();
   if (!resolvedFacilityUuid) return errorResult(formatMessage("INDYVENTURES.SharedBastion.ActionFailed"), notify);
 
@@ -1390,11 +1403,12 @@ async function executeClaimTreasury({
       return warnResult("INDYVENTURES.Errors.InvalidClaimAmount", { maxAmount: maxClaim }, notify);
     }
 
+    const recipient = acting ?? actor;
     state.treasury = maxClaim - claimAmount;
     await settle(facility, {
-      action: "withdraw", recipient: actor.uuid, gp: claimAmount, previousTreasury: maxClaim
+      action: "withdraw", recipient: recipient.uuid, gp: claimAmount, previousTreasury: maxClaim
     }, async stage => {
-      await updateCurrency(actor, { "system.currency.gp": getActorGp(actor) + claimAmount });
+      await updateCurrency(recipient, { "system.currency.gp": getActorGp(recipient) + claimAmount });
       await stage("record withdrawal");
       await updateFacilityVenture(facility, config, state);
     });
@@ -1413,7 +1427,7 @@ async function executeClaimTreasury({
     return okResult("INDYVENTURES.Notifications.ClaimedTreasury", {
       amount: claimAmount,
       venture: config.ventureName || facility.name,
-      actor: actor.name
+      actor: recipient.name
     }, notify);
   });
 }
@@ -1430,8 +1444,11 @@ async function onPurchaseBoon(message, button) {
     return;
   }
 
+  const identity = await chooseActor(facility,"Buy from venture treasury for");
+  if (!identity) return;
   if (shouldDelegateSharedVentureAction(facility)) {
     await requestSharedVentureAction({
+      identity,
       action: "purchaseBoon",
       message,
       facilityUuid,
@@ -1440,7 +1457,7 @@ async function onPurchaseBoon(message, button) {
     return;
   }
 
-  await executePurchaseBoon({ message, buttonData });
+  await executePurchaseBoon({ message, buttonData, identity });
 }
 
 async function onClaimTreasury(message, button) {
@@ -1463,8 +1480,11 @@ async function onClaimTreasury(message, button) {
   const amount = await promptClaimAmount(maxClaim, config.ventureName || facility.name);
   if (amount === null) return;
 
+  const identity = await chooseActor(facility,"Pay treasury to");
+  if (!identity) return;
   if (shouldDelegateSharedVentureAction(facility)) {
     await requestSharedVentureAction({
+      identity,
       action: "claimTreasury",
       message,
       facilityUuid,
@@ -1474,7 +1494,7 @@ async function onClaimTreasury(message, button) {
   }
 
   await executeClaimTreasury({
-    message,
+    identity, message,
     facilityUuid,
     amount
   });
@@ -1514,7 +1534,7 @@ export async function onVentureActionRequest(payload) {
       result = await executePurchaseBoon({
         message,
         buttonData,
-        requestingUser: requestUser,
+        requestingUser: requestUser, identity: payload.identity,
         notify: false
       });
     } else if (payload.action === "claimTreasury") {
@@ -1522,7 +1542,7 @@ export async function onVentureActionRequest(payload) {
         message,
         facilityUuid: facility.uuid,
         amount: payload.amount,
-        requestingUser: requestUser,
+        requestingUser: requestUser, identity: payload.identity,
         notify: false
       });
     } else {

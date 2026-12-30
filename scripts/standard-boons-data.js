@@ -48,7 +48,7 @@ export function activeBoonStarts(active = []) {
 }
 
 export function boonClaimCount(boon, sharedBastion = false) {
-  const claimed = Array.isArray(boon?.claimedUserIds) ? boon.claimedUserIds.length : 0;
+  const claimed = (boon?.claims ?? boon?.claimedUserIds ?? []).length;
   const available = Math.max(asInt(boon?.rewardsAvailable, 1), 1);
   return sharedBastion ? (claimed < available ? 1 : 0) : Math.max(available - claimed, 0);
 }

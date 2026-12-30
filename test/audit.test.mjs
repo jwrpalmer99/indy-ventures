@@ -960,10 +960,74 @@ test("a partial party grant stops purchases until the GM reconciles it", async (
     game.users.pop();
   }
 });
-test("host access follows owned characters and protects dormant sites",()=>{
- const [host]=setup(),hero=doc("hero");game.actors.set(hero.id,hero);
- const getSetting=game.settings.get;
- game.settings.get=(mod,key)=>key==="bastionRegistry"?JSON.stringify({version:2,sites:{[host.uuid]:{members:[hero.uuid]}},dormant:{}}):getSetting(mod,key);
- try{assert.ok(sh.isSharedBastionActor(host));assert.deepEqual(sh.sharedParticipants(host),[hero]);assert.equal(sh.canManageActorVentures(hero,gm),false)}
- finally{game.settings.get=getSetting}
+test("host access follows owned characters and protects dormant sites", () => {
+  const [host] = setup(),
+    hero = doc("hero");
+  game.actors.set(hero.id, hero);
+  const getSetting = game.settings.get;
+  game.settings.get = (mod, key) =>
+    key === "bastionRegistry"
+      ? JSON.stringify({
+          version: 2,
+          sites: { [host.uuid]: { members: [hero.uuid] } },
+          dormant: {},
+        })
+      : getSetting(mod, key);
+  try {
+    assert.ok(sh.isSharedBastionActor(host));
+    assert.deepEqual(sh.sharedParticipants(host), [hero]);
+    assert.equal(sh.canManageActorVentures(hero, gm), false);
+  } finally {
+    game.settings.get = getSetting;
+  }
+});
+test("named member starts, collects and receives a withdrawal on the shared site", async () => {
+  const [host, f, ventureRoom] = setup(),
+    hero = doc("hero");
+  game.actors.set(hero.id, hero);
+  hero.system.currency = { gp: 100 };
+  const getSetting = game.settings.get;
+  const settings = {
+    bastionRegistry: JSON.stringify({
+      version: 2,
+      revision: 1,
+      defaults: {},
+      sites: { [host.uuid]: { members: [hero.uuid] } },
+      dormant: {},
+    }),
+  };
+  game.settings.get = (mod, key) => settings[key] ?? getSetting(mod, key);
+  const setSetting = game.settings.set;
+  game.settings.set = async (mod, key, v) => (settings[key] = v);
+  const opts = (id) => ({
+    delegate: false,
+    notify: false,
+    identity: { id, character: hero.uuid, revision: 1 },
+  });
+  try {
+    assert.equal((await st.startBoon(f, 0, "", gm, opts("start"))).ok, true);
+    const entry = active(f)[0];
+    assert.equal(entry.starter, hero.uuid);
+    entry.complete = true;
+    assert.equal(
+      (await st.collectBoon(f, entry.id, gm, opts("claim"))).ok,
+      true,
+    );
+    venture(ventureRoom);
+    assert.ok(
+      (
+        await chat.executeClaimTreasury({
+          message: card(host, ventureRoom),
+          facilityUuid: ventureRoom.uuid,
+          amount: 10,
+          ...opts("withdraw"),
+        })
+      ).ok,
+    );
+    assert.equal(data.currencyTotalCp(hero.system.currency), 10000);
+    assert.equal(host.system.currency.gp, 100);
+  } finally {
+    game.settings.get = getSetting;
+    game.settings.set = setSetting;
+  }
 });
