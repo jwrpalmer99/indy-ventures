@@ -1,5 +1,13 @@
 import { emptyRegistry, validate } from "./registry.js";
 import { runOnce, saveRegistry, authority } from "./operations.js";
+// The ordinary facility guard must still reject player edits and stale cards
+// while the active GM is writing the reviewed claim conversion.
+const converting = new WeakSet();
+export function isMigrationWrite(item, change) {
+  const patch = change.flags?.["indy-ventures"];
+  return converting.has(item) && patch && Object.keys(patch).length === 1
+    && Object.hasOwn(patch, "standardBoons");
+}
 const read = (room) => room.getFlag("indy-ventures", "standardBoons");
 const same = (a, b) => JSON.stringify(a) === JSON.stringify(b);
 export function prepareMigration(store) {
@@ -116,8 +124,14 @@ export async function commitMigration(store, plan) {
       if (!store.read("backup")) await store.write("backup", { legacy, rooms });
       for (const { room, after } of changes) {
         authority(store);
-        if (!same(read(room), after))
-          await room.setFlag("indy-ventures", "standardBoons", after);
+        if (!same(read(room), after)) {
+          converting.add(room);
+          try {
+            await room.setFlag("indy-ventures", "standardBoons", after);
+          } finally {
+            converting.delete(room);
+          }
+        }
         if (!same(read(room), after)) throw Error("Could not verify claims");
       }
       r.lastOperation = "migration";

@@ -1217,7 +1217,13 @@ test("a partially converted site rejects legacy collections and turns until migr
     await game.dnd5e.bastion.advanceAllFacilities(host);
     await game.dnd5e.bastion.advanceAllBastions();
     assert.equal(ticks, 0);
-    g.setFlag = write;
+    sheet.registerFacilitySheetHooks();
+    const hook = listeners.get("preUpdateItem");
+    const changes = (v) => ({ flags: { [ns]: { [flag]: v } } });
+    assert.equal(hook(g, changes(active(g))), false);
+    g.setFlag = async (scope, key, value) => {
+      if (hook(g, changes(value)) !== false) await write.call(g, scope, key, value);
+    };
     await commitMigration(store, prepareMigration(store));
     assert.equal(sh.canManageActorVentures(host, player), true);
     assert.deepEqual(active(g)[0].claims, [hero.uuid]);
