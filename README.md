@@ -37,7 +37,7 @@ The module works inside the existing D&D5e bastion experience. You still build a
 
 The module includes example venture facilities in **Compendium Packs -> Indy Ventures -> Venture Facilities**. You can drag these into a bastion and adjust them for your campaign.
 
-A GM must be connected to process turns and player transactions. With multiple GMs online, one GM handles the writes. A player request uses a temporary whisper to that GM so Foundry can identify the sender. The module removes the request after processing it.
+A GM must be connected to process turns and player transactions. With multiple GMs online, one GM handles the writes. A player request uses a temporary whisper to that GM so Foundry can identify the sender. The module removes the request after processing it. Delegated roll and loss coverage prompts also use temporary whispers. Shared venture rolls respect room permissions and any narrower Foundry roll mode.
 
 Finishing an order during a calendar update does not count as a bastion turn. Advancing the party together ticks each timed reward once, even if a character also has a personal bastion.
 
@@ -118,7 +118,7 @@ Leaving resumes personal progress without catch-up. A transfer goes directly to 
 
 Back up your world first. If sharing was enabled, the active GM reviews the old host, owners and prior claims before migration. Correct proposed assignments or choose to skip enrolment. Map every historical claimant to a character. Each paid claim consumes stock, even when two map to one character. Leave an unknown starter blank to keep the order as site work. Cancelling before migration keeps the old configuration. The manager can reopen the review.
 
-The module retains the legacy setting and an original snapshot of the configuration and affected orders in the hidden world setting \`indy-ventures.bastionBackup\`. This snapshot is for comparison during repair. Restore a full world backup for a full rollback. After an interruption, resume the same migration with the same assignments. A previously enabled shared-only turn restriction remains on until you clear it in **Turn and slot defaults**.
+The module retains the legacy setting and an original snapshot of the configuration and affected orders in the hidden world setting \`indy-ventures.bastionBackup\`. This snapshot is for comparison during repair. Restore a full world backup for a full rollback. During an interrupted migration the affected sites pause. Resume the same migration with the same assignments. If all changes were saved and only the completion record was interrupted, the active GM can finish it without converting the rooms again. A previously enabled shared-only turn restriction remains on until you clear it in **Turn and slot defaults**.
 
 For an interrupted departure or turn, use **Review and resume**. Check the indicated site's order progress, payments, effects and chat messages against native turn history where available. Finish missing work manually before marking an uncertain step complete. Verified steps are skipped on resume. Do not start another batch to repair one site.
 

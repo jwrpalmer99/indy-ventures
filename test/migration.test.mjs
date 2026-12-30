@@ -75,3 +75,35 @@ test("missing, disabled, unresolved and interrupted migration", async () => {
   await commitMigration(store, plan);
   assert.deepEqual(room.getFlag("", "standardBoons").active[0].claims, [b, b]);
 });
+
+test("lost final migration receipt permits the next edit and turn exactly once", async () => {
+  const { store, room } = legacy();
+  const plan = prepareMigration(store),
+    write = store.write;
+  plan.members.p = a;
+  plan.claims.p = a;
+  store.write = async (key, v) => {
+    if (key === "operations" && v.migration?.stage === "done")
+      throw Error("connection lost");
+    return write(key, v);
+  };
+  await assert.rejects(commitMigration(store, plan), /connection lost/);
+  const before = structuredClone(store.data.registry);
+  store.write = write;
+  room.setFlag = async () => assert.fail("no second payment or room write");
+  await commitMigration(store, plan);
+  assert.equal(store.data.operations.migration.stage, "done");
+  assert.deepEqual(store.data.registry, before);
+  const { edit } = await import("../scripts/bastions/manager.js");
+  await edit(store, 1, (r) => (r.sites[A].location = "Sharn"));
+  const { advance } = await import("../scripts/bastions/turns.js");
+  let n = 0;
+  store.history = async () => {};
+  store.native = async () => {
+    n++;
+    return { uuid: "turn" };
+  };
+  store.process = async () => {};
+  await advance(store, { id: "after", revision: 2, selected: [A] });
+  assert.equal(n, 1);
+});

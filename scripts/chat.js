@@ -1,6 +1,6 @@
 import {act,chooseActor} from "./bastions/characters.js";
 import {registry} from "./bastions/registry.js";
-import { serializeWrites, settle, assertAvailable, updateCurrency, sendActionRequest } from "./settlement.js";
+import { serializeWrites, settle, assertAvailable, updateCurrency, sendActionRequest, sendPrompt, postBastionRoll } from "./settlement.js";
 import { MODULE_ID, SETTINGS, TEMPLATE_PATHS } from "./constants.js";
 import {
   getFacilityConfig,
@@ -309,6 +309,7 @@ function appendBastionModifierSection(message, html) {
 }
 
 async function requestRollFromUser({
+  facility,
   targetUser,
   actor,
   facilityName,
@@ -324,19 +325,25 @@ async function requestRollFromUser({
     }, timeoutMs);
 
     pendingVentureRollRequests.set(requestId, { resolve, timeout, targetUserId: targetUser.id });
-    emitSocket({
+    sendPrompt({
       type: "ventureRollPrompt",
+      facilityUuid:facility?.uuid,
+      shared:isSharedBastionActor(facility?.actor),
       requestId,
       targetUserId: targetUser.id,
       actorUuid: actor?.uuid ?? "",
       facilityName,
       formula,
       rollLabel
+    },()=>{
+      clearTimeout(timeout);
+      pendingVentureRollRequests.delete(requestId);
+      resolve({timedOut:true,total:null,userId:targetUser.id});
     });
   });
 }
 
-async function requestUserRoll({ formula, actor, facilityName, rollLabel, targetUser = game.user }) {
+async function requestUserRoll({ formula, actor, facility, facilityName, rollLabel, targetUser = game.user, shared }) {
   const title = game.i18n.localize("INDYVENTURES.RollPrompt.Title");
   const content = game.i18n.format("INDYVENTURES.RollPrompt.Content", {
     rollLabel,
@@ -358,6 +365,7 @@ async function requestUserRoll({ formula, actor, facilityName, rollLabel, target
 
   if (canDelegate) {
     const delegated = await requestRollFromUser({
+      facility,
       targetUser,
       actor,
       facilityName,
@@ -365,15 +373,16 @@ async function requestUserRoll({ formula, actor, facilityName, rollLabel, target
       rollLabel
     });
     const total = delegated?.total == null ? NaN : Number(delegated.total);
-    if (Number.isFinite(total)) return { total };
+    if (facility && !canManageFacilityVenture(facility,targetUser)) throw Error("Venture permission changed.");
+    if (targetUser.active && Number.isFinite(total)) return { total };
   }
 
   const doRoll = async () => {
     const roll = await Roll.create(formula).evaluate({ allowInteractive: true });
-    await roll.toMessage({
+    await postBastionRoll(roll, {
       speaker: ChatMessage.getSpeaker?.({ actor }) ?? ChatMessage.implementation.getSpeaker({ actor }),
       flavor
-    });
+    },facility,shared);
     return roll;
   };
 
@@ -876,7 +885,7 @@ async function prepareBastionDurationRewardData(effectData, facility, actor, req
         actor,
         facilityName: facility.name,
         rollLabel: game.i18n.localize("INDYVENTURES.RollPrompt.Duration"),
-        targetUser: requestingUser
+        facility, targetUser: requestingUser
       });
     } catch (error) {
       throw new Error(game.i18n.format("INDYVENTURES.Errors.BoonDurationFormulaInvalid", {
@@ -951,7 +960,7 @@ async function prepareActiveEffectRewardData(effectData, facility, actor, reques
         actor,
         facilityName: facility.name,
         rollLabel: game.i18n.localize("INDYVENTURES.RollPrompt.Duration"),
-        targetUser: requestingUser
+        facility, targetUser: requestingUser
       });
     } catch (error) {
       throw new Error(game.i18n.format("INDYVENTURES.Errors.BoonDurationFormulaInvalid", {
@@ -1582,7 +1591,7 @@ function onVentureActionResponse(payload) {
   pendingVentureActionRequests.delete(payload.requestId);
 }
 
-async function onVentureRollPrompt(payload) {
+export async function onVentureRollPrompt(payload) {
   if (payload.targetUserId !== game.user.id) return;
 
   const actor = payload.actorUuid
@@ -1595,7 +1604,9 @@ async function onVentureRollPrompt(payload) {
       actor,
       facilityName: payload.facilityName,
       rollLabel: payload.rollLabel,
-      targetUser: game.user
+      targetUser: game.user,
+      facility:payload.facilityUuid ? await fromUuid(payload.facilityUuid) : null,
+      shared:payload.shared
     });
     const parsed = roll?.total == null ? NaN : Number(roll.total);
     total = Number.isFinite(parsed) ? parsed : null;
@@ -1608,15 +1619,16 @@ async function onVentureRollPrompt(payload) {
     });
   }
 
-  emitSocket({
+  await sendActionRequest({
     type: "ventureRollResponse",
+    gmUserId:payload.gmUserId,
     requestId: payload.requestId,
     userId: game.user.id,
     total
   });
 }
 
-function onVentureRollResponse(payload) {
+export function onVentureRollResponse(payload) {
   const pending = pendingVentureRollRequests.get(payload.requestId);
   if (!pending || pending.targetUserId !== payload.userId) return;
   clearTimeout(pending.timeout);
@@ -1634,8 +1646,6 @@ function registerVentureActionSocket() {
   game.socket.on(SOCKET_NAMESPACE, async payload => {
     if (!payload || (typeof payload !== "object")) return;
     if (payload.type === "ventureActionResponse") onVentureActionResponse(payload);
-    else if (payload.type === "ventureRollPrompt") await onVentureRollPrompt(payload);
-    else if (payload.type === "ventureRollResponse") onVentureRollResponse(payload);
   });
 }
 

@@ -7,7 +7,7 @@ import {view,edit,dialog,name,chooseSites as picker} from "./bastions/manager.js
 import {advance,selectSites} from "./bastions/turns.js";
 import {recalculate,siteLevel,slots} from "./bastions/levels.js";
 import {worldStore,exclusive,saveRegistry} from "./bastions/operations.js";
-import {registry,characters,sleeping,route} from "./bastions/registry.js";
+import {registry,characters,sleeping,route,pendingMigration} from "./bastions/registry.js";
 import {role,restore} from "./bastions/access.js";
 import { MODULE_ID, SETTINGS, TEMPLATE_PATHS } from "./constants.js";
 import { moduleLog, moduleWarn } from "./logger.js";
@@ -569,6 +569,7 @@ function review(title,data,label="Confirm"){
 export async function migrateLegacy(){
   const store=bastionStore();
   if(!store.primary())return;
+  if(registry())return finishMigrationReceipt();
   const actors=store.actors,plan=prepareMigration(store);
   if(!plan)return;
   const options=Array.from(actors.keys()).filter(id=>id!==plan.host).map(id=>({id,label:name(actors,id)}));
@@ -583,8 +584,9 @@ export async function migrateLegacy(){
         options:values.map(o=>({...o,selected:o.id===value}))});
     }
   }
-  const form=await review("Review migration",{title:name(actors,plan.host),choices,
-    detail:"Review every owner and previous claim. Repeated claims retain their quantities. Leaving a starter blank keeps the work with the bastion."},"Migrate");
+  const resuming=Boolean(pendingMigration());
+  const form=await review(resuming?"Resume migration":"Review migration",{title:name(actors,plan.host),choices,
+    detail:resuming?"Resume the original assignments. Affected bastions are paused until migration completes.":"Review every owner and previous claim. Repeated claims retain their quantities. Leaving a starter blank keeps the work with the bastion."},"Migrate");
   if(!form)return;
   for(const key of ["members","claims","starters"])for(const id of Object.keys(plan[key]))plan[key][id]=form.get(key+"-"+id);
   await commitMigration(store,plan);
@@ -655,7 +657,7 @@ export class SharedBastionConfigApplication extends HandlebarsApplicationMixin(A
     const store=bastionStore(),r=registry(),gm=game.user.isGM;
     const data=view(r??emptyRegistry(),store.actors,gm?this.host:null,game.users);
     data.gm=gm;
-    data.migration=gm&&!r&&store.legacy.enabled;
+    data.migration=gm&&((!r&&store.legacy.enabled)||Boolean(pendingMigration(r)));
     if(!gm)data.list=data.list.filter(site=>role(site,game.user,store.actors)>0);
     for(const site of data.list){
       const actor=store.actors.get(site.host);
@@ -1764,6 +1766,7 @@ function patchDndBastionAdvance() {
 
   bastion.advanceAllBastions = function(...args) {
     return withFacilityVentureLock("native-batch", async () => {
+      if(pendingMigration())return ui.notifications.warn("Finish the current migration in Shared Bastions first.");
       if(registry()?.defaults.ask)return askAdvance(true);
       if(registry())return advanceSites();
       const config = getSharedBastionConfig();
@@ -1845,7 +1848,20 @@ export function guardFacility(item){
   if(!canManageActorVentures(actor))return false;
   if((isIndyVentureFacility(item)||item.getFlag(MODULE_ID,"permissions"))&&!canManageFacilityVenture(item))return false;
 }
+async function finishMigrationReceipt(){
+  const store=bastionStore();
+  if(store.primary() && registry() && pendingMigration()){
+    await commitMigration(store,null);
+    redrawBastions();
+  }
+}
 export function registerSharedBastionHooks() {
+  Hooks.on("userConnected",async()=>{
+    if(game.ready && pendingMigration() && registry()){
+      await finishMigrationReceipt();
+      await refreshSites();
+    }
+  });
   for(const event of ["preCreateItem","preUpdateItem","preDeleteItem"])Hooks.on(event,guardFacility);
   Hooks.on("updateActor",(actor,change)=>{
     if (change.ownership) syncSharedBastionActorOwnership();
@@ -1897,6 +1913,7 @@ export async function initializeSharedBastion() {
   patchDndBastionAdvance();
   patchDndFacilityBrowserLevel();
   if(registry()){
+    await finishMigrationReceipt();
     await refreshSites();
     return refreshRosterLevels();
   }

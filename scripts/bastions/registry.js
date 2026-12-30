@@ -65,6 +65,18 @@ export function route(r, uuid) {
     ? { kind: "member", host: site.host }
     : { kind: "personal", host: uuid };
 }
+let lastRaw, lastMigration;
+export function pendingMigration(r = registry()) {
+  if (r && r.lastOperation !== "migration") return null;
+  const raw = globalThis.game?.settings?.get(MODULE_ID, SETTINGS.operations);
+  if (!raw) return null;
+  if (raw !== lastRaw) {
+    lastMigration = JSON.parse(raw).migration;
+    lastRaw = raw;
+  }
+  return lastMigration?.stage !== "done" ? lastMigration?.blocked : null;
+}
 export function sleeping(actor, r = registry()) {
+  if (actor && pendingMigration(r)?.includes(actor.uuid)) return true;
   return !!actor && route(r, actor.uuid).host !== actor.uuid;
 }

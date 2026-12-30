@@ -1,7 +1,7 @@
 import { MODULE_ID } from "./constants.js";
-import { onVentureActionRequest, registerChatHooks } from "./chat.js";
+import { onVentureActionRequest, onVentureRollPrompt, onVentureRollResponse, registerChatHooks } from "./chat.js";
 import { registerDaeIntegration } from "./dae.js";
-import { processActorVenturesFromBastionMessage, registerCoveragePromptSocket } from "./engine.js";
+import { processActorVenturesFromBastionMessage, receiveTurnPrompt, receiveTurnResponse } from "./engine.js";
 import { moduleWarn } from "./logger.js";
 import { registerSettings } from "./settings.js";
 import { registerFacilitySheetHooks, registerModuleApi, registerModuleTemplates } from "./sheet.js";
@@ -24,7 +24,6 @@ Hooks.once("ready", async () => {
     return;
   }
 
-  registerCoveragePromptSocket();
   await initializeSharedBastion();
   registerModuleApi();
   game.modules.get(MODULE_ID).api.retryTurn = async message => {
@@ -39,6 +38,14 @@ Hooks.once("ready", async () => {
 
 Hooks.on("createChatMessage", async (message, options, userId) => {
   if (game.system.id !== "dnd5e") return;
+  const prompt = message.getFlag(MODULE_ID, "prompt");
+  if (prompt) {
+    if (!message.author?.isGM || !userId || message.author.id !== userId || userId !== prompt.gmUserId
+      || !prompt.requestId || prompt.targetUserId !== game.user.id
+      || !message.whisper?.some(user => (user.id ?? user) === game.user.id)) return;
+    if (prompt.type === "ventureRollPrompt") return onVentureRollPrompt(prompt);
+    return receiveTurnPrompt(prompt);
+  }
   const request = message.getFlag(MODULE_ID, "actionRequest");
   if (request) {
     if (!game.user.isGM || request.gmUserId !== game.user.id || !request.requestId
@@ -47,6 +54,8 @@ Hooks.on("createChatMessage", async (message, options, userId) => {
     try {
       if (request.type === "ventureActionRequest") await onVentureActionRequest(payload);
       else if (request.type === "standardBoonActionRequest") await onStandardBoonActionRequest(payload);
+      else if (request.type === "ventureRollResponse") onVentureRollResponse(payload);
+      else receiveTurnResponse(payload);
     } finally {
       await message.delete({ render: false });
     }

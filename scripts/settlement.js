@@ -1,5 +1,5 @@
 import { MODULE_ID } from "./constants.js";
-import { getPrimaryGmUser, withFacilityVentureLock } from "./shared-bastion.js";
+import { getPrimaryGmUser, getVentureSummaryWhisperUserIds, withFacilityVentureLock } from "./shared-bastion.js";
 
 // Rooms can share a wallet, a turn quota and a chat card. Use a common write queue
 // on the active GM. Roll prompts are dispatched before taking this lock.
@@ -26,6 +26,40 @@ export async function sendActionRequest(payload) {
     flags: { [MODULE_ID]: { actionRequest: payload } }
   }, { render: false });
   if (!request) throw new Error("Unable to send the request to the GM.");
+}
+
+// Deliver prompts only to the intended controller. Responses return through
+// sendActionRequest so the GM uses the Foundry create hook's authenticated user.
+export async function sendPrompt(prompt, failed) {
+  let message;
+  try {
+    message = await ChatMessage.implementation.create({
+      content: "Indy Ventures",
+      whisper: [prompt.targetUserId],
+      sound: null,
+      flags: { [MODULE_ID]: { prompt: { ...prompt, gmUserId: game.user.id } } }
+    }, { render: false });
+  } catch {
+    return failed();
+  }
+  if (!message) return failed();
+  try { await message.delete({ render: false }); }
+  catch { ui.notifications.warn("An Indy Ventures prompt could not be removed."); }
+}
+
+export async function postBastionRoll(roll, data, facility, privateFallback = false) {
+  const viewers = facility?.actor && getVentureSummaryWhisperUserIds(facility.actor, [{facilityUuid:facility.uuid}]);
+  if (!viewers && !privateFallback) return roll.toMessage(data);
+
+  // Public roll mode clears a supplied whisper. Apply the audience after
+  // Roll prepares the document, preserving more restrictive native roll modes.
+  const prepared = await roll.toMessage(data, { create: false });
+  const audience = viewers ?? game.users.filter(u=>u.isGM).map(u=>u.id);
+  const recipients = prepared.whisper?.length
+    ? prepared.whisper.filter(id=>audience.includes(id?.id??id))
+    : audience;
+  if (!recipients.length) throw Error("No permitted recipients for this roll.");
+  return ChatMessage.implementation.create({...prepared, whisper: recipients});
 }
 
 const marker = "pendingSettlement";

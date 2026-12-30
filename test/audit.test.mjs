@@ -9,9 +9,9 @@ const expose = {
   "standard-boons.js":
     "startBoon,collectBoon,cancelBoon,saveActorTotal,getActorData",
   "engine.js":
-    "postVentureSummary,prepareSingleVentureTurn,processSingleVenture,createCoverageWallet,requestUserRoll,onRollResponse",
+    "postVentureSummary,prepareSingleVentureTurn,processSingleVenture,createCoverageWallet,requestUserRoll,onRollResponse,requestCoverageDecisionFromOwner",
   "shared-bastion.js": "patchDndBastionAdvance,ensureSharedBastionActorSheet",
-  "chat.js": "executePurchaseBoon,executeClaimTreasury",
+  "chat.js": "executePurchaseBoon,executeClaimTreasury,requestUserRoll",
   "sheet.js": "buildBoonLine,enforceSharedFacilityUpdateLimit",
 };
 registerHooks({
@@ -131,6 +131,7 @@ globalThis.game = {
 };
 const load = (f) => import(root + f + ".js");
 await load("main");
+const createdHandler = listeners.get("createChatMessage");
 const st = await load("standard-boons"),
   data = await load("standard-boons-data"),
   eng = await load("engine"),
@@ -509,17 +510,21 @@ check(
 );
 check("delegated roll cancelled", { total: 4 }, async () => {
   const [a, f] = setup();
-  game.socket = {
-    emit: (_, p) => {
-      if (p.type === "rollPrompt")
-        eng.onRollResponse({ ...p, userId: player.id, total: null });
-    },
+  const create = ChatMessage.implementation.create;
+  ChatMessage.implementation.create = async (data) => {
+    const p = data.flags[ns].prompt;
+    eng.onRollResponse({ ...p, userId: player.id, total: null });
+    return { delete: async () => {} };
   };
-  return {
-    total: (
-      await eng.requestUserRoll({ actor: a, facility: f, formula: "1d6" })
-    ).total,
-  };
+  try {
+    return {
+      total: (
+        await eng.requestUserRoll({ actor: a, facility: f, formula: "1d6" })
+      ).total,
+    };
+  } finally {
+    ChatMessage.implementation.create = create;
+  }
 });
 check("failed venture purchase", [false, 30], async () => {
   const [a, f] = setup();
@@ -1163,5 +1168,183 @@ test("manager routes members only to their own site and guards sleeping faciliti
     assert.equal(sh.guardFacility({ actor: e, type: "facility" }), undefined);
   } finally {
     game.settings.get = prev;
+  }
+});
+
+test("a partially converted site rejects legacy collections and turns until migration resumes", async () => {
+  const [host, f, g] = setup(),
+    hero = doc("hero");
+  game.actors.set(hero.id, hero);
+  shared(host);
+  player.character = hero;
+  for (const room of [f, g])
+    room.flags[ns][flag].active = [
+      {
+        id: room.id,
+        complete: true,
+        claims: [],
+        claimedUserIds: [player.id],
+        rewardsAvailable: 3,
+        rewardGp: 10,
+      },
+    ];
+  const original = game.settings,
+    native = game.dnd5e.bastion,
+    values = {};
+  const { prepareMigration, commitMigration } =
+    await load("bastions/migration");
+  game.settings = {
+    get: (m, k) => values[k] ?? original.get(m, k),
+    set: async (m, k, v) => (values[k] = v),
+  };
+  let ticks = 0;
+  game.dnd5e.bastion = {
+    advanceAllBastions: async () => ticks++,
+    advanceAllFacilities: async () => ticks++,
+  };
+  try {
+    sh.patchDndBastionAdvance();
+    const store = sh.bastionStore(),
+      plan = prepareMigration(store),
+      write = g.setFlag;
+    g.setFlag = async () => {
+      throw Error("offline");
+    };
+    await assert.rejects(commitMigration(store, plan), /offline/);
+    assert.deepEqual(active(f)[0].claims, [hero.uuid]);
+    assert.equal(sh.canManageActorVentures(host, player), false);
+    assert.equal(sh.canManageFacilityVenture(f, gm), false);
+    await game.dnd5e.bastion.advanceAllFacilities(host);
+    await game.dnd5e.bastion.advanceAllBastions();
+    assert.equal(ticks, 0);
+    g.setFlag = write;
+    await commitMigration(store, prepareMigration(store));
+    assert.equal(sh.canManageActorVentures(host, player), true);
+    assert.deepEqual(active(g)[0].claims, [hero.uuid]);
+  } finally {
+    game.settings = original;
+    game.dnd5e.bastion = native;
+  }
+});
+
+test("private prompts use the Foundry author and reject revoked responses", async () => {
+  const [host, f] = setup();
+  shared(host);
+  f.flags[ns].permissions = { defaultPermission: "OWNER" };
+  const handler = createdHandler,
+    original = ChatMessage.implementation.create,
+    socket = game.socket,
+    roll = Roll.create;
+  Roll.create = () => ({
+    evaluate: async () => ({
+      total: 4,
+      toMessage: async () => ({ whisper: [] }),
+    }),
+  });
+  const sent = [];
+  let revoke = false;
+  game.socket = {
+    emit() {
+      throw Error("raw prompt on socket");
+    },
+  };
+  ChatMessage.implementation.create = async (data) => {
+    if (!data.flags) return original(data);
+    const prompt = data.flags[ns].prompt;
+    assert.deepEqual(data.whisper, [player.id]);
+    sent.push(prompt.type);
+    const reply = async (author, total, choice) => {
+      const msg = doc("response", "ChatMessage");
+      msg.author = author;
+      msg.whisper = [gm.id];
+      msg.delete = async () => {};
+      msg.flags[ns] = {
+        actionRequest: {
+          type: prompt.type.replace("Prompt", "Response"),
+          requestId: prompt.requestId,
+          gmUserId: gm.id,
+          userId: player.id,
+          total,
+          choice,
+        },
+      };
+      await handler(msg, {}, author.id);
+    };
+    await reply({ id: "outsider" }, 99, "decline");
+    if (revoke) f.flags[ns].permissions.defaultPermission = "OBSERVER";
+    await reply(player, 7, "treasury");
+    return { delete: async () => {} };
+  };
+  try {
+    const args = {
+      actor: host,
+      facility: f,
+      targetUser: player,
+      formula: "1d8",
+    };
+    assert.equal((await eng.requestUserRoll(args)).total, 7);
+    assert.equal(
+      (await eng.requestCoverageDecisionFromOwner(args)).choice,
+      "treasury",
+    );
+    assert.equal((await chat.requestUserRoll(args)).total, 7);
+    revoke = true;
+    await assert.rejects(chat.requestUserRoll(args), /permission changed/);
+    f.flags[ns].permissions.defaultPermission = "OWNER";
+    assert.equal((await eng.requestUserRoll(args)).total, 4);
+    assert.deepEqual(sent, [
+      "rollPrompt",
+      "coveragePrompt",
+      "ventureRollPrompt",
+      "ventureRollPrompt",
+      "rollPrompt",
+    ]);
+  } finally {
+    Roll.create = roll;
+    game.socket = socket;
+    ChatMessage.implementation.create = original;
+  }
+});
+
+test("shared venture and duration rolls exclude outsiders and capped users", async () => {
+  const [host, f] = setup();
+  shared(host);
+  const outsider = { id: "stranger", active: true },
+    capped = { id: "capped", active: true };
+  cfg.users = { stranger: "NONE" };
+  f.flags[ns].permissions = {
+    defaultPermission: "OWNER",
+    users: { capped: "NONE" },
+  };
+  const original = Roll.create,
+    users = game.users;
+  const calls = [],
+    create = ChatMessage.implementation.create;
+  ChatMessage.implementation.create = async (data) => calls.push(data.whisper);
+  // Foundry public roll mode clears whisper in Roll.toMessage.
+  Roll.create = () => ({
+    evaluate: async () => ({
+      total: 3,
+      toMessage: async (data, opts) =>
+        opts?.create === false ? { ...data, whisper: [] } : calls.push([]),
+    }),
+  });
+  game.users = [gm, player, outsider, capped];
+  try {
+    for (const user of [player, gm]) {
+      game.user = user;
+      player.active = user === player;
+      const args = { actor: host, facility: f, formula: "1d6" };
+      await eng.requestUserRoll(args);
+      await chat.requestUserRoll(args);
+    }
+    assert.equal(calls.length, 4);
+    for (const ids of calls) assert.deepEqual(ids, [gm.id, player.id]);
+  } finally {
+    ChatMessage.implementation.create = create;
+    Roll.create = original;
+    game.user = gm;
+    player.active = true;
+    game.users = users;
   }
 });

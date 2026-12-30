@@ -56,7 +56,27 @@ export function prepareMigration(store) {
   return plan;
 }
 export async function commitMigration(store, plan) {
-  if (!plan || store.read("registry")) return;
+  const existing = store.read("registry");
+  if (existing) {
+    const op = store.read("operations")?.migration;
+    if (
+      existing.lastOperation !== "migration" ||
+      !op?.plan ||
+      op.stage === "done"
+    )
+      return;
+    // Only the matching registry commit proves that every room was verified.
+    return runOnce(
+      store,
+      "migration",
+      0,
+      () => {
+        throw Error("Migration evidence changed.");
+      },
+      { scope: "migration", resume: true },
+    );
+  }
+  if (!plan) return;
   const { host, legacy, rooms, claims, members, manual, guests, caps } = plan;
   const r = emptyRegistry();
   r.defaults = {
