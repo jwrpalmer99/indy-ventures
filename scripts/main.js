@@ -52,5 +52,5 @@ Hooks.on("createChatMessage", async (message, options, userId) => {
     }
     return;
   }
-  await processActorVenturesFromBastionMessage(message);
+  if(!message.getFlag(MODULE_ID,"managedBatch"))await processActorVenturesFromBastionMessage(message);
 });

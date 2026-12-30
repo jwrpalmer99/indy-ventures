@@ -1,3 +1,4 @@
+import {advance,selectSites} from "./bastions/turns.js";
 import {recalculate,siteLevel,slots} from "./bastions/levels.js";
 import {worldStore,exclusive,saveRegistry} from "./bastions/operations.js";
 import {registry,characters,sleeping,route} from "./bastions/registry.js";
@@ -1598,6 +1599,62 @@ export async function openSharedBastionSheet() {
   }
 }
 
+export function availableSites(r){
+  const actors=characters();
+  for(const site of Object.values(r.sites)){
+    if(!actors.has(site.host)||site.members.some(id=>!actors.has(id)))
+      ui.notifications.warn("Missing actor at "+site.host+". Review the roster.");
+  }
+  return Array.from(actors.values()).filter(actor=>{
+    const site=r.sites[actor.uuid];
+    return site ? site.members.every(id=>actors.has(id)) :
+      !sleeping(actor,r) && actor.system.isCharacter && actor.itemTypes.facility.length;
+  }).map(actor=>actor.uuid);
+}
+
+export async function advanceSites(selected=null,resume=null){
+  const r=registry(), store=bastionStore();
+  if(!r||!store.primary())throw Error("The active GM must advance bastions.");
+  const eligible=availableSites(r);
+  const ids=selectSites(r,eligible,selected);
+  if(!resume&&!ids.length)return;
+  const duration=globalThis.dnd5e?.settings?.calendarConfig?.enabled?0:
+    (game.settings.get("dnd5e","bastionConfiguration")?.duration??7);
+  const batch=resume??{id:foundry.utils.randomID(),revision:r.revision,selected:ids,duration};
+  const native=game.dnd5e?.bastion;
+  if(!patchedBastions.has(native))throw Error("Unsupported native bastion advance.");
+  store.history=async()=>{
+    if(game.settings.settings?.has("dnd5e.bastionTurns")===false)return;
+    const history=game.settings.get("dnd5e","bastionTurns");
+    if(Array.isArray(history)){
+      await game.settings.set("dnd5e","bastionTurns",[...history,game.time.worldTime]);
+      if(game.settings.get("dnd5e","bastionTurns").length!==history.length+1)throw Error("Check turn history.");
+    }
+  };
+  store.native=async host=>{
+    if(!eligible.includes(host))throw Error("Missing actor. Check roster.");
+    const actor=store.actors.get(host);
+    let summary;
+    const hook=Hooks.on("createChatMessage",message=>{
+      if(message.getFlag(MODULE_ID,"managedBatch")===batch.id&&message.speaker?.actor===actor.id)summary=message;
+    });
+    try{
+      const result=await native.advanceAllFacilities(actor,{duration:batch.duration,indyBatch:batch.id});
+      const message=result?.message??summary;
+      if(!message||message.getFlag(MODULE_ID,"managedBatch")!==batch.id)throw Error("Check native turn message.");
+      return message;
+    }finally{Hooks.off("createChatMessage",hook)}
+  };
+  store.process=async(host,message)=>{
+    const {processActorVenturesFromBastionMessage}=await import("./engine.js");
+    await processActorVenturesFromBastionMessage(message);
+    if(game.settings.get(MODULE_ID,SETTINGS.integrateBastion)&&!message.getFlag(MODULE_ID,"processed"))throw Error("Review the incomplete turn message.");
+  };
+  const report=await advance(store,batch);
+  if(report.uncertain.length||report.failed.length)ui.notifications.warn("Review incomplete turns in Shared Bastions before advancing.");
+  return report;
+}
+
 function patchDndBastionAdvance() {
   const bastion = game.dnd5e?.bastion;
   if (!bastion?.advanceAllBastions || !bastion.advanceAllFacilities || patchedBastions.has(bastion)) return;
@@ -1609,7 +1666,7 @@ function patchDndBastionAdvance() {
   // 6.x calendar completion and true turns otherwise produce indistinguishable messages.
   // Stamp on the creating client before dispatch so the processing GM sees the same context.
   bastion.advanceAllFacilities = function(actor, options = {}, ...rest) {
-    const batch = batchId;
+    const batch = options.indyBatch ?? batchId;
     return withFacilityVentureLock("native:" + actor.uuid, async () => {
       const r=registry();
       if (sleeping(actor,r) || (r?.sites[actor.uuid]?.members.length===0 && !batch)) {
@@ -1621,6 +1678,7 @@ function patchDndBastionAdvance() {
         if (message.speaker?.actor !== actor.id) return;
         message.updateSource({
           "flags.indy-ventures.calendarOnly": options.turn === false,
+          "flags.indy-ventures.managedBatch": options.indyBatch??null,
           "flags.indy-ventures.batchId": batch ?? foundry.utils.randomID()
         });
       });
@@ -1634,6 +1692,7 @@ function patchDndBastionAdvance() {
 
   bastion.advanceAllBastions = function(...args) {
     return withFacilityVentureLock("native-batch", async () => {
+      if(registry())return advanceSites();
       const config = getSharedBastionConfig();
       batchId = foundry.utils.randomID();
       try {
@@ -1698,6 +1757,7 @@ export async function refreshRosterLevels(){
   if(!store.primary() || !registry())return;
   await exclusive(async()=>{
     const r=registry();
+    if(Object.values(store.read("operations")??{}).some(op=>op.stage!=="done"&&op.blocked?.length))return;
     if(recalculate(r,store.actors))await saveRegistry(store,r);
   });
 }

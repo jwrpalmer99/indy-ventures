@@ -31,6 +31,7 @@ export function authority(store) {
 }
 export async function saveRegistry(store, r) {
   authority(store);
+  assertIdle(store, r.lastOperation);
   recalculate(r, store.actors);
   const errors = validate(r, store.actors);
   if (errors.length) throw Error(errors.join(", "));
@@ -78,4 +79,11 @@ export function runOnce(
     await stage({ stage: "done" });
     return "done";
   });
+}
+
+export function assertIdle(store, except) {
+  for (const [id, op] of Object.entries(store.read("operations") ?? {})) {
+    if (id !== except && op.stage !== "done" && op.blocked?.length)
+      throw Error("Finish or reconcile the previous bastion operation first.");
+  }
 }

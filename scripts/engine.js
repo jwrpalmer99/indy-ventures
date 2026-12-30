@@ -231,7 +231,7 @@ async function requestUserRoll({ formula, actor, facility = null, facilityName, 
   });
 
   const total = delegated?.total == null ? NaN : Number(delegated.total);
-  if (Number.isFinite(total)) {
+  if (Number.isFinite(total) && targetUser.active && getPreferredCoverageUser(actor,facility)?.id===targetUser.id) {
     moduleLog("Delegated venture roll result received", {
       actor: actor?.name ?? null,
       facility: facilityName,
@@ -1283,7 +1283,7 @@ async function requestCoverageDecisionFromOwner({
       resolve({ choice: "decline", timedOut: true, userId: targetUser.id });
     }, timeoutMs);
 
-    pendingCoverageRequests.set(requestId, { resolve, timeout, targetUserId: targetUser.id });
+    pendingCoverageRequests.set(requestId, { resolve, timeout, actor, facility, targetUserId: targetUser.id });
     emitSocket({
       type: "coveragePrompt",
       requestId,
@@ -2331,6 +2331,7 @@ function onCoverageResponse(payload) {
   if (payload.gmUserId !== game.user.id) return;
   const pending = pendingCoverageRequests.get(payload.requestId);
   if (!pending || pending.targetUserId !== payload.userId) return;
+  if(getPreferredCoverageUser(pending.actor,pending.facility)?.id!==payload.userId)return;
   clearTimeout(pending.timeout);
   pending.resolve({
     choice: String(payload.choice ?? "decline"),

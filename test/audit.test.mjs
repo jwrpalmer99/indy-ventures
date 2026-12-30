@@ -1073,3 +1073,52 @@ test("member rest, direct calendar and messages never advance a sleeping persona
     game.settings.get = settings;
   }
 });
+test("native global adapter waits for per-site processing and one history write", async () => {
+  const [host, f] = setup(),
+    hero = doc("hero");
+  game.actors.set(hero.id, hero);
+  const original = game.dnd5e.bastion,
+    settings = game.settings;
+  let history = [],
+    calls = [];
+  const values = {
+    bastionRegistry: JSON.stringify({
+      version: 2,
+      revision: 1,
+      defaults: {},
+      sites: { [host.uuid]: { host: host.uuid, members: [hero.uuid] } },
+      dormant: {},
+    }),
+  };
+  game.settings = {
+    get: (m, k) =>
+      k === "bastionTurns" ? history : (values[k] ?? settings.get(m, k)),
+    set: async (m, k, v) => {
+      if (k === "bastionTurns") history = v;
+      else values[k] = v;
+    },
+  };
+  game.dnd5e.bastion = {
+    advanceAllBastions: async () => {},
+    advanceAllFacilities: async (actor) => {
+      calls.push(actor.uuid);
+      const m = doc("managed", "ChatMessage");
+      m.type = "bastionTurn";
+      m.speaker = { actor: actor.id };
+      m.system = { orders: [] };
+      m.getAssociatedActor = () => actor;
+      listeners.get("preCreateChatMessage")(m);
+      return { message: m };
+    },
+  };
+  try {
+    sh.patchDndBastionAdvance();
+    await game.dnd5e.bastion.advanceAllBastions();
+    assert.deepEqual(calls, [host.uuid]);
+    assert.equal(history.length, 1);
+    assert.equal(f.getFlag(ns, flag).turnId, "ChatMessage.managed");
+  } finally {
+    game.dnd5e.bastion = original;
+    game.settings = settings;
+  }
+});

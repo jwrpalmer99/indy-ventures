@@ -1,3 +1,4 @@
+import { assertIdle } from "./operations.js";
 import { characters, route, validate } from "./registry.js";
 import { authority, runOnce, saveRegistry } from "./operations.js";
 import { remaining } from "./rewards.js";
@@ -123,6 +124,7 @@ export async function applyExit(store, exit) {
       scope: "exit:" + source,
       resume: true,
       prepare(r, old) {
+        assertIdle(store, id);
         if (old?.exit) return;
         const fresh = previewExit(
           r,
