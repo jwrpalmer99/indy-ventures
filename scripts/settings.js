@@ -2,14 +2,13 @@ import { MODULE_ID, SETTINGS } from "./constants.js";
 import {
   SHARED_BASTION_DEFAULT_CONFIG,
   SharedBastionConfigApplication,
-  applySharedBastionFacilitySlots,
-  syncSharedBastionActorOwnership
+  redrawBastions
 } from "./shared-bastion.js";
 
 export function registerSettings() {
   // Replace full snapshots, including removed keys. Foundry merges object settings.
   for (const key of [SETTINGS.registry, SETTINGS.operations, SETTINGS.backup]) {
-    game.settings.register(MODULE_ID, key, { scope: "world", config: false, type: String, default: "" });
+    game.settings.register(MODULE_ID, key, { scope: "world", config: false, type: String, default: "", ...(key===SETTINGS.registry?{onChange:redrawBastions}:{}) });
   }
   game.settings.register(MODULE_ID, SETTINGS.integrateBastion, {
     name: "INDYVENTURES.Settings.IntegrateBastion.Name",
@@ -81,7 +80,7 @@ export function registerSettings() {
     hint: "INDYVENTURES.SharedBastion.MenuHint",
     icon: "fas fa-chess-rook",
     type: SharedBastionConfigApplication,
-    restricted: true
+    restricted: false
   });
 
   game.settings.register(MODULE_ID, SETTINGS.sharedBastion, {
@@ -89,11 +88,6 @@ export function registerSettings() {
     scope: "world",
     config: false,
     type: Object,
-    default: SHARED_BASTION_DEFAULT_CONFIG,
-    onChange: () => {
-      if (!game.ready) return;
-      applySharedBastionFacilitySlots();
-      syncSharedBastionActorOwnership();
-    }
+    default: SHARED_BASTION_DEFAULT_CONFIG
   });
 }

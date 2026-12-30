@@ -1793,12 +1793,7 @@ export function registerFacilitySheetHooks() {
 }
 
 export function registerModuleTemplates() {
-  return loadTemplates([
-    TEMPLATE_PATHS.facilityDetails,
-    TEMPLATE_PATHS.chatSummary,
-    TEMPLATE_PATHS.boonEditor,
-    TEMPLATE_PATHS.sharedBastionConfig
-  ]);
+  return loadTemplates(Object.values(TEMPLATE_PATHS));
 }
 
 export function registerModuleApi() {

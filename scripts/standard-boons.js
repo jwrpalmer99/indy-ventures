@@ -386,7 +386,7 @@ async function collectBoon(facility, id, requestingUser = game.user, { delegate 
     const gpReward = boon.rewardGp * claimCount;
     let rewardName;
     const nextClaimedUserIds = sharedBastion
-      ? (restrictToOnePerPlayer ? Array.from(new Set([...claimedUserIds, claimant])) : [...claimedUserIds, claimant])
+      ? [...claimedUserIds, claimant]
       : [];
     const nextActive = !sharedBastion || nextClaimedUserIds.length >= boon.rewardsAvailable
       ? data.active.filter(entry => entry.id !== id)
@@ -797,6 +797,7 @@ function renderActorPanel(root, actor, editMode = false) {
 
 export function renderStandardBastionBoons(sheet, html) {
   const actor = sheet?.document ?? sheet?.actor;
+  if(sleeping(actor))return;
   if (actor?.documentName !== "Actor" || actor.type !== "character") return;
   const root = resolveHtmlRoot(sheet, html);
   if (!root) return;

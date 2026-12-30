@@ -974,6 +974,11 @@ test("host access follows owned characters and protects dormant sites", () => {
         })
       : getSetting(mod, key);
   try {
+    assert.equal(
+      sh.prepareFacilityVenturePermissionContext(host.items[0]).users[0]
+        .sharedPermission,
+      "OWNER",
+    );
     assert.ok(sh.isSharedBastionActor(host));
     assert.deepEqual(sh.sharedParticipants(host), [hero]);
     assert.equal(sh.canManageActorVentures(hero, gm), false);
@@ -1008,11 +1013,16 @@ test("named member starts, collects and receives a withdrawal on the shared site
     assert.equal((await st.startBoon(f, 0, "", gm, opts("start"))).ok, true);
     const entry = active(f)[0];
     assert.equal(entry.starter, hero.uuid);
+    // Two legacy users controlled the same character. Both payments still count.
+    entry.rewardsAvailable = 4;
+    entry.claimedUserIds = ["userX", "userY"];
+    entry.claims = ["Actor.Z", "Actor.Z"];
     entry.complete = true;
     assert.equal(
       (await st.collectBoon(f, entry.id, gm, opts("claim"))).ok,
       true,
     );
+    assert.deepEqual(active(f)[0].claims, ["Actor.Z", "Actor.Z", hero.uuid]);
     venture(ventureRoom);
     assert.ok(
       (
@@ -1120,5 +1130,38 @@ test("native global adapter waits for per-site processing and one history write"
   } finally {
     game.dnd5e.bastion = original;
     game.settings = settings;
+  }
+});
+test("manager routes members only to their own site and guards sleeping facilities", async () => {
+  const [a, f] = setup(),
+    b = doc("b"),
+    e = doc("e"),
+    x = doc("x"),
+    y = doc("y");
+  for (const d of [b, e, x, y]) game.actors.set(d.id, d);
+  const prev = game.settings.get;
+  const r = {
+    version: 2,
+    revision: 1,
+    defaults: {},
+    sites: {
+      [x.uuid]: { host: x.uuid, members: [a.uuid] },
+      [y.uuid]: { host: y.uuid, members: [b.uuid] },
+    },
+    dormant: {},
+  };
+  game.settings.get = (m, k) =>
+    k === "bastionRegistry" ? JSON.stringify(r) : prev(m, k);
+  try {
+    assert.equal(sh.getSharedBastionActorSync(a), x);
+    assert.equal(await sh.getSharedBastionActor(b.uuid), y);
+    assert.equal(await sh.getSharedBastionActor(y), y);
+    assert.equal(sh.getSharedBastionActorSync(e), null);
+    assert.equal(sh.getSharedBastionActorSync(), null);
+    assert.equal(sh.bastionStore().users, game.users);
+    assert.equal(sh.guardFacility(f), false);
+    assert.equal(sh.guardFacility({ actor: e, type: "facility" }), undefined);
+  } finally {
+    game.settings.get = prev;
   }
 });

@@ -1,0 +1,4 @@
+<div class="iv-picker">
+{{#each entries}}<label><input type="checkbox" name="host" value="{{id}}" {{checked checked}}><strong>{{label}}</strong> · {{members}}</label><br>{{/each}}
+{{#each missing}}<p>Unavailable · {{this}}</p>{{/each}}
+</div>

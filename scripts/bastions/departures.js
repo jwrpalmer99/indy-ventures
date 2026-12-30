@@ -60,7 +60,7 @@ export function previewExit(
     })
     .filter((x) => x.before.length);
   return {
-    id: crypto.randomUUID(),
+    id: globalThis.foundry?.utils.randomID?.() ?? crypto.randomUUID(),
     source: site.host,
     members: [...members],
     destination,

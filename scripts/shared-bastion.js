@@ -1,3 +1,9 @@
+import {openedBy} from "./bastions/characters.js";
+import {reconcile} from "./bastions/turns.js";
+import {emptyRegistry} from "./bastions/registry.js";
+import {register,previewExit,applyExit} from "./bastions/departures.js";
+import {prepareMigration,commitMigration} from "./bastions/migration.js";
+import {view,edit,dialog,name,chooseSites as picker} from "./bastions/manager.js";
 import {advance,selectSites} from "./bastions/turns.js";
 import {recalculate,siteLevel,slots} from "./bastions/levels.js";
 import {worldStore,exclusive,saveRegistry} from "./bastions/operations.js";
@@ -343,14 +349,20 @@ function getWorldActorFromUuidSync(uuid) {
   return game.actors?.get(id) ?? null;
 }
 
-export function getSharedBastionActorSync() {
+export function getSharedBastionActorSync(character) {
+  const r=registry();
+  if(r){
+    const target=route(r, typeof character==="string"?character:character?.uuid);
+    return ["member","shared"].includes(target.kind)?characters().get(target.host)??null:null;
+  }
   const config = getSharedBastionConfig();
   if (!config.enabled || !config.actorUuid) return null;
   const actor = getWorldActorFromUuidSync(config.actorUuid);
   return actor?.documentName === "Actor" ? actor : null;
 }
 
-export async function getSharedBastionActor() {
+export async function getSharedBastionActor(character) {
+  if(registry())return getSharedBastionActorSync(character);
   const config = getSharedBastionConfig();
   if (!config.enabled || !config.actorUuid) return null;
 
@@ -510,7 +522,7 @@ export function prepareFacilityVenturePermissionContext(facility) {
       .filter(user => !user.isGM)
       .sort((a, b) => a.name.localeCompare(b.name))
       .map(user => {
-        const sharedPermission = getUserSharedVenturePermissionName(user);
+        const sharedPermission = getUserSharedVenturePermissionName(user, facility.actor);
         const override = config.users?.[user.id] ?? "";
         const venturePermission = override || config.defaultPermission;
         const effectiveLevel = Math.min(
@@ -545,143 +557,176 @@ export function sanitizeFacilityVenturePermissionsPatch(change, facility = null)
   foundry.utils.setProperty(change, path, normalizeFacilityVenturePermissions(merged));
 }
 
-function getCharacterActorOptions() {
-  const actors = game.actors
-    .filter(actor => actor.type === "character")
-    .sort((a, b) => a.name.localeCompare(b.name));
-  return [
-    {
-      value: "",
-      label: game.i18n.localize("INDYVENTURES.SharedBastion.NoActor")
-    },
-    ...actors.map(actor => ({
-      value: actor.uuid,
-      label: `${actor.name} (${actor.itemTypes?.facility?.length ?? 0})`
-    }))
-  ];
+let manager;
+export function openManager(host=null){
+  manager = foundry.applications.instances?.get?.("indy-ventures-shared-bastion-config") ?? manager ?? new SharedBastionConfigApplication();
+  manager.host=host;
+  return manager.render({force:true});
+}
+function review(title,data,label="Confirm"){
+  return dialog(TEMPLATE_PATHS.bastionChange,title,data,label,form=>form);
+}
+export async function migrateLegacy(){
+  const store=bastionStore();
+  if(!store.primary())return;
+  const actors=store.actors,plan=prepareMigration(store);
+  if(!plan)return;
+  const options=Array.from(actors.keys()).filter(id=>id!==plan.host).map(id=>({id,label:name(actors,id)}));
+  const choices=[];
+  for(const key of ["members","claims","starters"]){
+    for(const [id,value] of Object.entries(plan[key])){
+      const user=game.users.get(id)?.name??id;
+      const label=key==="members"?"Member for "+user:key==="claims"?"Prior claims by "+user:
+        "Started "+(plan.rooms.flatMap(room=>room.before.active).find(entry=>entry.id===id)?.name??id);
+      const values=key==="members"?[...options,{id:"skip",label:"Do not enrol"}]:options;
+      choices.push({label,key:key+"-"+id,blank:key==="starters"?"Keep as site work":"Resolve before saving",
+        options:values.map(o=>({...o,selected:o.id===value}))});
+    }
+  }
+  const form=await review("Review migration",{title:name(actors,plan.host),choices,
+    detail:"Review every owner and previous claim. Repeated claims retain their quantities. Leaving a starter blank keeps the work with the bastion."},"Migrate");
+  if(!form)return;
+  for(const key of ["members","claims","starters"])for(const id of Object.keys(plan[key]))plan[key][id]=form.get(key+"-"+id);
+  await commitMigration(store,plan);
+  await refreshSites();
+}
+
+export function chooseSites(r,eligible){return picker(r,eligible,characters())}
+async function askAdvance(choose){
+  const r=registry();
+  if(!r)return ui.notifications.warn("Register a shared bastion or use the native advance button.");
+  const eligible=availableSites(r);
+  let selected=null;
+  if(choose||r.defaults.ask){
+    selected=await chooseSites(r,eligible);
+    if(!selected?.length)return;
+  }else if(!await review("Advance bastions",{title:"Advance all eligible bastions?",lines:selectSites(r,eligible).map(id=>name(characters(),id))},"Advance"))return;
+  if(r.revision!==registry()?.revision)throw Error("Roster changed. Choose again.");
+  await advanceSites(selected);
+}
+
+async function depart(store,r,site,member,remove){
+  const actors=store.actors;
+  let target=null;
+  if(!remove){
+    const pick=await review("Leave or transfer",{title:name(actors,member),choices:[{label:"Destination",key:"destination",
+      blank:"Leave and resume personal bastion",options:Object.keys(r.sites).filter(id=>id!==site.host).map(id=>({id,label:name(actors,id)}))}]},"Preview");
+    if(!pick)return;
+    target=pick.get("destination")||null;
+  }
+  const exit=previewExit(r,site,remove?site.members:[member],target,actors,remove);
+  const lines=exit.members.map(id=>name(actors,id)+" → "+(target?name(actors,target):"Personal bastion"));
+  for(const change of exit.changes){
+    for(const entry of change.cancel)lines.push(name(actors,entry.starter)+" · "+entry.name+" · "+entry.remainingTurns+" turns left · "+entry.costGp+" GP forfeited · "+entry.hirelingsRequired+" hirelings released");
+    for(const entry of change.lost)lines.push(change.name+" · "+entry.name+" · leaving members lose further claims on this reward.");
+  }
+  const confirmed=await review(remove?"Remove registration":"Confirm departure",{title:name(actors,site.host),lines,
+    detail:"No refunds. Unclaimed rewards stay here. "+(remove?"The host stays dormant until registered again.":"Collected rewards stay with their characters.")},
+    remove?"Remove and pause":"Confirm departure");
+  if(confirmed)await applyExit(store,exit);
+}
+async function resumeOperation(store,id){
+  const op=store.read("operations")[id];
+  if(!op||op.stage==="done")return;
+  if(op.exit){
+    if(await review("Resume departure",{title:name(store.actors,op.exit.source),lines:op.exit.members.map(id=>name(store.actors,id)),detail:"Finish the confirmed changes. Already updated rooms are skipped."},"Resume"))await applyExit(store,op.exit);
+    return;
+  }
+  if(!op.batch)return;
+  const entries=op.stage==="history"?[["history",{}]]:Object.entries(op.sites).filter(([,v])=>v.stage!=="done");
+  for(const [host,v] of entries){
+    if(!await review("Reconcile interrupted turn",{title:host==="history"?"Turn history":name(store.actors,host),
+      detail:"Check the native history, orders, claims, effects and payments. Complete missing work manually before marking this step done. This will not run it again.",
+      lines:[v.stage,v.message,v.error].filter(Boolean)},"I verified completion"))return;
+    await reconcile(store,id,host);
+  }
+  await advanceSites(null,op.batch);
 }
 
 export class SharedBastionConfigApplication extends HandlebarsApplicationMixin(ApplicationV2) {
-  static DEFAULT_OPTIONS = {
-    actions: {
-      cancel: SharedBastionConfigApplication.#onCancel,
-      openActor: SharedBastionConfigApplication.#onOpenActor,
-      save: SharedBastionConfigApplication.#onSave
-    },
-    classes: ["dnd5e2", "indy-ventures", "indy-shared-bastion-config"],
-    id: "indy-ventures-shared-bastion-config",
-    position: {
-      width: 720
-    },
-    tag: "section",
-    window: {
-      title: "INDYVENTURES.SharedBastion.ConfigTitle",
-      resizable: true
-    }
+  static DEFAULT_OPTIONS={
+    actions:{manage:SharedBastionConfigApplication.#manage},
+    classes:["indy-ventures","indy-shared-bastion-config"],
+    id:"indy-ventures-shared-bastion-config",position:{width:690,height:650},
+    tag:"section",window:{title:"INDYVENTURES.SharedBastion.ConfigTitle",resizable:true}
   };
-
-  static PARTS = {
-    content: {
-      template: TEMPLATE_PATHS.sharedBastionConfig
+  static PARTS={content:{template:TEMPLATE_PATHS.sharedBastionConfig}};
+  async _prepareContext(){
+    const store=bastionStore(),r=registry(),gm=game.user.isGM;
+    const data=view(r??emptyRegistry(),store.actors,gm?this.host:null,game.users);
+    data.gm=gm;
+    data.migration=gm&&!r&&store.legacy.enabled;
+    if(!gm)data.list=data.list.filter(site=>role(site,game.user,store.actors)>0);
+    for(const site of data.list){
+      const actor=store.actors.get(site.host);
+      if(!actor)continue;
+      const limits=getSharedBastionFacilitySlotLimits(actor),used=getSharedBastionSpecialFacilityUsage(actor);
+      if(limits.enabled&&(used.normal>limits.normalSpecial||used.venture>limits.ventureSpecial))site.warning="Above current slot limit. Existing facilities retained.";
+      if(site.sync===false)site.warning=(site.warning??"")+" Check native ownership. Sync is off.";
     }
-  };
-
-  async _prepareContext(options) {
-    const context = await super._prepareContext(options);
-    const config = getSharedBastionConfig();
-    const actor = getWorldActorFromUuidSync(config.actorUuid);
-    return {
-      ...context,
-      config,
-      actor,
-      actorName: actor?.name ?? "",
-      actorOptions: getCharacterActorOptions(),
-      permissionOptions: getPermissionOptions(),
-      userPermissionOptions: getPermissionOptions(true),
-      users: game.users
-        .filter(user => !user.isGM)
-        .sort((a, b) => a.name.localeCompare(b.name))
-        .map(user => {
-          const override = config.users?.[user.id] ?? "";
-          const effective = override || config.defaultPermission;
-          return {
-            id: user.id,
-            name: user.name,
-            override,
-            effective,
-            effectiveLabel: game.i18n.localize(`INDYVENTURES.SharedBastion.Permission.${effective}`),
-            active: user.active
-          };
-        })
-    };
+    data.guestOptions={0:"None",1:"Limited",2:"Observer"};
+    data.splitOptions={inherit:"Use defaults",yes:"Split",no:"Native"};
+    const split=data.selected?.slots?.enabled;
+    data.split=split==null?"inherit":split?"yes":"no";
+    data.pending=gm?Object.entries(store.read("operations")??{}).filter(([,op])=>op.stage!=="done"&&(op.exit||op.batch))
+      .map(([id,op])=>({id,title:op.exit?"Interrupted departure":"Turn in progress or interrupted",detail:op.blocked.map(id=>name(store.actors,id)).join(", ")})):[];
+    return data;
   }
-
-  static async #onSave(event, target) {
+  static async #manage(event,button){
     event.preventDefault();
-    const form = this.element?.querySelector?.("[data-indy-shared-bastion-form]");
-    if (!form) return;
-
-    const data = new FormData(form);
-    const previousConfig = getSharedBastionConfig();
-    const actorUuid = normalizeActorUuid(data.get("actorUuid"));
-    const sharedActorChanged = Boolean(actorUuid) && actorUuid !== previousConfig.actorUuid;
-    const users = {};
-    for (const user of game.users.filter(entry => !entry.isGM)) {
-      const permission = normalizePermissionName(data.get(`user.${user.id}`), "");
-      if (permission) users[user.id] = permission;
-    }
-
-    const config = normalizeSharedBastionConfig({
-      enabled: data.get("enabled") !== null,
-      actorUuid,
-      defaultPermission: sharedActorChanged ? "OWNER" : data.get("defaultPermission"),
-      syncActorOwnership: data.get("syncActorOwnership") !== null,
-      limitGlobalAdvance: data.get("limitGlobalAdvance") !== null,
-      facilitySlots: {
-        enabled: data.get("facilitySlots.enabled") !== null,
-        normalSpecial: data.get("facilitySlots.normalSpecial"),
-        ventureSpecial: data.get("facilitySlots.ventureSpecial")
-      },
-      users
-    });
-
-    await game.settings.set(MODULE_ID, SETTINGS.sharedBastion, config);
-    applySharedBastionFacilitySlots();
-    registerSharedBastionActorSheet();
-    await syncSharedBastionActorOwnership();
-    const actor = await getSharedBastionActor();
-    await ensureSharedBastionActorSheet(actor);
-    patchSharedBastionSheetTabs(actor);
-    if (actor?.sheet?.rendered) {
-      if (actor.sheet?.tabGroups) actor.sheet.tabGroups.primary = "bastion";
-      await actor.sheet.render({ force: true });
-    }
-    ui.notifications.info("INDYVENTURES.SharedBastion.Saved", { localize: true });
-    return this.close();
-  }
-
-  static #onCancel(event, target) {
-    event.preventDefault();
-    return this.close();
-  }
-
-  static async #onOpenActor(event, target) {
-    event.preventDefault();
-    const form = this.element?.querySelector?.("[data-indy-shared-bastion-form]");
-    const actorUuid = form ? new FormData(form).get("actorUuid") : getSharedBastionConfig().actorUuid;
-    const actor = getWorldActorFromUuidSync(actorUuid);
-    if (!actor) {
-      ui.notifications.warn("INDYVENTURES.SharedBastion.ActorMissing", { localize: true });
-      return;
-    }
-    patchSharedBastionSheetTabs(actor);
-    await ensureSharedBastionActorSheet(actor);
-    if (actor.sheet?.tabGroups) actor.sheet.tabGroups.primary = "bastion";
-    try {
-      return actor.sheet?.render?.({ force: true });
-    } catch (error) {
-      return actor.sheet?.render?.(true);
-    }
+    const {op,id,host}=button.dataset;
+    if(op==="open")return openSharedBastionSheet(host);
+    if(!game.user.isGM)return;
+    const store=bastionStore();
+    const r=registry()??emptyRegistry();
+    const revision=Number(button.closest(".iv-manager").dataset.revision);
+    const form=button.closest("form");
+    const data=form?new FormData(form):null;
+    button.disabled=true;
+    try{
+      if(op==="edit"||op==="back"){this.host=host??null;return}
+      if(!store.primary())throw Error("Only the active GM can submit changes.");
+      if(revision!==r.revision)throw Error("Settings changed. Review the refreshed manager.");
+      if(op==="migrate")return await migrateLegacy();
+      if(op==="advance"||op==="choose")return await askAdvance(op==="choose");
+      if(op==="resume")await resumeOperation(store,id);
+      else if(op==="remove"||op==="depart"){
+        await depart(store,r,r.sites[this.host],id,op==="remove");
+        if(!registry()?.sites[this.host])this.host=null;
+      }else{
+        const selected=this.host;
+        await edit(store,revision,next=>{
+          if(op==="register"){
+            const uuid=data.get("host");
+            if(!uuid)throw Error("Choose a character actor.");
+            register(next,uuid);
+            return;
+          }
+          const tables={normalSpecial:data.get("normal").trim(),ventureSpecial:data.get("venture").trim()};
+          if(op==="defaults"){
+            next.defaults={ask:data.has("ask"),sharedOnly:data.has("sharedOnly"),slots:{...tables,enabled:data.has("enabled")}};
+            slots(next,{},1);return;
+          }
+          if(op!=="save")throw Error("Unknown manager action.");
+          const site=next.sites[selected];
+          site.location=data.get("location").trim();
+          site.mode=data.get("mode");site.manual=data.get("manual")===""?null:Number(data.get("manual"));
+          if(site.manual!==null&&(!Number.isInteger(site.manual)||site.manual<0))throw Error("Enter a whole level.");
+          site.sync=data.has("sync");site.slots=tables;
+          if(data.get("split")!=="inherit")site.slots.enabled=data.get("split")==="yes";
+          site.roles=Object.fromEntries(site.members.map(key=>[key,Number(data.get("role-"+key))]));
+          if(data.get("add"))site.members.push(data.get("add"));
+          site.guests={};site.caps={};
+          for(const u of game.users.filter(u=>!u.isGM)){
+            site.guests[u.id]=Number(data.get("guest-"+u.id));
+            site.caps[u.id]=Number(data.get("cap-"+u.id));
+          }
+        });
+        if(op==="register")this.host=data.get("host");
+      }
+      await refreshSites();
+    }catch(error){ui.notifications.error(error.message)}
+    finally{button.disabled=false;await this.render({force:true})}
   }
 }
 
@@ -921,8 +966,8 @@ function patchSharedBastionSheetTabs(actor = null) {
 
   prototype._prepareTabsContext = async function(context, options) {
     const actor = this.actor ?? this.document;
-    const sharedActor = getSharedBastionActorSync();
-    const sharedBastionEnabled = getSharedBastionConfig().enabled
+    const sharedActor = getSharedBastionActorSync(actor);
+    const sharedBastionEnabled = Boolean(sharedActor)
       && canViewActorVentures(sharedActor, game.user, "LIMITED");
     const hasBastionAccess = isSharedBastionActor(actor)
       ? hasActorBastionLevel(actor)
@@ -1363,6 +1408,7 @@ export function isSharedBastionSheetInEditMode(sheet) {
 }
 
 async function saveSharedBastionLevel(actor, input) {
+  if(registry())return;
   if (!game.user?.isGM || !isSharedBastionActor(actor)) return;
   const level = normalizeBastionLevel(input?.value, getBastionMinimumLevel(), getBastionMinimumLevel());
   if (!level) return;
@@ -1412,6 +1458,15 @@ function renderSharedBastionLevelControl(sheet, root) {
   }
 
   const doc = root.ownerDocument;
+  if(registry()){
+    const button=doc.createElement("button");
+    button.type="button";
+    button.dataset.indySharedBastionLevel="1";
+    button.innerText="Manage bastion · Level "+getSharedBastionLevel(actor);
+    button.addEventListener("click",()=>openManager(actor.uuid));
+    panel?.prepend(button);
+    return;
+  }
   const form = doc.createElement("form");
   form.classList.add("indy-shared-bastion-level");
   form.dataset.indySharedBastionLevel = "1";
@@ -1488,14 +1543,28 @@ function markSharedBastionOnlySheet(sheet, html) {
 function bindSharedBastionTab(sheet, html) {
   const actor = sheet?.document ?? sheet?.actor;
   if (!actor || actor.documentName !== "Actor" || actor.type !== "character") return;
-  if (!getSharedBastionConfig().enabled) return;
   if (!game.settings.get("dnd5e", "bastionConfiguration")?.enabled) return;
   if (isSharedBastionActor(actor)) return;
-  const sharedActor = getSharedBastionActorSync();
-  if (!canViewActorVentures(sharedActor, game.user, "LIMITED")) return;
-
+  const sharedActor = getSharedBastionActorSync(actor);
   const root = resolveHtmlRoot(sheet, html);
   if (!root) return;
+  const access=sharedActor && canViewActorVentures(sharedActor,game.user,"LIMITED");
+  for(const el of root.querySelectorAll('[data-tab="bastion"], [data-tab-id="bastion"], .tidy-tab.bastion')){
+    const tab=el.closest("nav, .tabs, [data-application-part='tabs'], [role='tablist']");
+    if(sleeping(actor)&&(!tab||!access)){
+      el.dataset.ivPaused="1";
+      el.hidden=true;
+    }else if(el.dataset.ivPaused){
+      delete el.dataset.ivPaused;
+      el.hidden=false;
+    }
+    if(!access && el.ivOpen){
+      el.removeEventListener("click",el.ivOpen,true);
+      delete el.ivOpen;
+      delete el.dataset.indySharedBastionTab;
+    }
+  }
+  if(!access)return;
   const tidy = isTidySheetRoot(root);
   if (!hasActorBastionLevel(actor) && !hasActorBastionLevel(sharedActor)) {
     if (tidy) removeTidyBastionTabs(root);
@@ -1509,12 +1578,13 @@ function bindSharedBastionTab(sheet, html) {
     tab.dataset.indySharedBastionTab = "1";
     tab.dataset.tooltip = game.i18n.localize("INDYVENTURES.SharedBastion.OpenTooltip");
     tab.title = game.i18n.localize("INDYVENTURES.SharedBastion.OpenTooltip");
-    tab.addEventListener("click", event => {
+    tab.ivOpen = event => {
       event.preventDefault();
       event.stopPropagation();
       event.stopImmediatePropagation();
-      openSharedBastionSheet();
-    }, { capture: true });
+      openSharedBastionSheet(actor.uuid);
+    };
+    tab.addEventListener("click",tab.ivOpen,true);
   }
 }
 
@@ -1575,17 +1645,19 @@ function resolveHtmlRoot(sheet, html) {
   return null;
 }
 
-export async function openSharedBastionSheet() {
-  const actor = await getSharedBastionActor();
+export async function openSharedBastionSheet(source) {
+  const actor = await getSharedBastionActor(source);
   if (!actor) {
     ui.notifications.warn("INDYVENTURES.SharedBastion.ActorMissing", { localize: true });
     return;
   }
-  if (!actor.testUserPermission(game.user, "LIMITED")) {
+  if (!canViewActorVentures(actor)||!actor.testUserPermission(game.user, "LIMITED")) {
     ui.notifications.warn("INDYVENTURES.SharedBastion.NoViewPermission", { localize: true });
     return;
   }
 
+  if(source!==actor.uuid)openedBy.set(actor,source);
+  else openedBy.delete(actor);
   patchSharedBastionSheetTabs(actor);
   await ensureSharedBastionActorSheet(actor);
   const sheet = actor.sheet;
@@ -1692,6 +1764,7 @@ function patchDndBastionAdvance() {
 
   bastion.advanceAllBastions = function(...args) {
     return withFacilityVentureLock("native-batch", async () => {
+      if(registry()?.defaults.ask)return askAdvance(true);
       if(registry())return advanceSites();
       const config = getSharedBastionConfig();
       batchId = foundry.utils.randomID();
@@ -1750,7 +1823,10 @@ function patchDndFacilityBrowserLevel() {
 }
 
 export function bastionStore(){
-  return worldStore(()=>game.user?.isGM&&game.user.id===getPrimaryGmUser()?.id);
+  const store=worldStore(()=>game.user?.isGM&&game.user.id===getPrimaryGmUser()?.id);
+  store.users=game.users;
+  store.legacy=getSharedBastionConfig();
+  return store;
 }
 export async function refreshRosterLevels(){
   const store=bastionStore();
@@ -1761,7 +1837,16 @@ export async function refreshRosterLevels(){
     if(recalculate(r,store.actors))await saveRegistry(store,r);
   });
 }
+export function guardFacility(item){
+  if(item.type!=="facility"||!item.actor||!registry())return;
+  const actor=item.actor;
+  if(sleeping(actor))return false;
+  if(!isSharedBastionActor(actor)||game.user.isGM)return;
+  if(!canManageActorVentures(actor))return false;
+  if((isIndyVentureFacility(item)||item.getFlag(MODULE_ID,"permissions"))&&!canManageFacilityVenture(item))return false;
+}
 export function registerSharedBastionHooks() {
+  for(const event of ["preCreateItem","preUpdateItem","preDeleteItem"])Hooks.on(event,guardFacility);
   Hooks.on("updateActor",(actor,change)=>{
     if (change.ownership) syncSharedBastionActorOwnership();
     if (change.system) refreshRosterLevels();
@@ -1784,13 +1869,43 @@ export function registerSharedBastionHooks() {
   Hooks.on("deleteUser", () => syncSharedBastionActorOwnership());
 }
 
+export function redrawBastions(){
+  if(!game.ready)return;
+  for(const actor of characters().values()){
+    if(isSharedBastionActor(actor)||sleeping(actor))patchSharedBastionSheetTabs(actor);
+    for(const app of Object.values(actor.apps??{})){
+      if(app.rendered)app.render(false);
+    }
+  }
+}
+export async function refreshSites(){
+  const r=registry();
+  if(!r)return;
+  const actors=characters();
+  for(const site of Object.values(r.sites)){
+    const actor=actors.get(site.host);
+    if(!actor)continue;
+    if(bastionStore().primary())await ensureSharedBastionActorSheet(actor);
+    patchSharedBastionSheetTabs(actor);
+    for(const id of site.members)patchSharedBastionSheetTabs(actors.get(id));
+  }
+  await syncSharedBastionActorOwnership();
+}
 export async function initializeSharedBastion() {
   applySharedBastionFacilitySlots();
   registerSharedBastionActorSheet();
-  const actor = await getSharedBastionActor();
-  await ensureSharedBastionActorSheet(actor);
-  patchSharedBastionSheetTabs(actor);
   patchDndBastionAdvance();
   patchDndFacilityBrowserLevel();
+  if(registry()){
+    await refreshSites();
+    return refreshRosterLevels();
+  }
+  if(getSharedBastionConfig().enabled){
+    try{await migrateLegacy()}catch(error){ui.notifications.error(error.message)}
+    if(registry())return;
+  }
+  const actor = await getSharedBastionActor();
+  patchSharedBastionSheetTabs(actor);
+  if(getSharedBastionConfig().enabled)return;
   await syncSharedBastionActorOwnership();
 }
