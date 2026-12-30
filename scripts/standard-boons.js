@@ -1,5 +1,5 @@
 import {act,chooseActor,eligible} from "./bastions/characters.js";
-import {registry} from "./bastions/registry.js";
+import {registry,sleeping} from "./bastions/registry.js";
 import {canClaim} from "./bastions/rewards.js";
 import { pendingSettlement, serializeWrites, settle, assertAvailable, updateCurrency, sendActionRequest } from "./settlement.js";
 import { MODULE_ID } from "./constants.js";
@@ -814,6 +814,7 @@ export function renderStandardBastionBoons(sheet, html) {
 }
 
 export async function processStandardBoonTurn(actor, turnId) {
+  if(sleeping(actor))return 0;
   if (!game.user?.isGM || !actor || actor.type !== "character") return 0;
   let changed = 0;
   const actorData = getActorData(actor);

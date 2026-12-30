@@ -1,3 +1,5 @@
+import {registry,sleeping,characters} from "./bastions/registry.js";
+import {durationOwners} from "./bastions/turns.js";
 import { serializeWrites, settle, assertAvailable, updateCurrency } from "./settlement.js";
 import { DICE_STEPS, MODULE_ID, SETTINGS, TEMPLATE_PATHS } from "./constants.js";
 import {
@@ -916,6 +918,11 @@ function collectActiveBastionDurationEffects(actor) {
 }
 
 function collectBastionDurationActors(actor) {
+  const r=registry();
+  if(r){
+    const all=characters();
+    return durationOwners(r,actor.uuid).map(id=>all.get(id)).filter(Boolean);
+  }
   const actors = new Map();
   const add = candidate => {
     if (candidate?.documentName === "Actor" && candidate.type === "character" && candidate.uuid) {
@@ -2101,6 +2108,7 @@ async function processTurn(message) {
   const actor = message.getAssociatedActor?.() ?? game.actors.get(message.speaker?.actor);
   if (!actor || actor.type !== "character") return;
 
+  if(sleeping(actor))return;
   const dedupKey = buildBastionDedupKey(message, bastionData);
   if (dedupKey) {
     const actorTurnKey = `${actor.uuid}::${dedupKey}`;

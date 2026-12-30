@@ -1031,3 +1031,45 @@ test("named member starts, collects and receives a withdrawal on the shared site
     game.settings.set = setSetting;
   }
 });
+test("member rest, direct calendar and messages never advance a sleeping personal site", async () => {
+  const [a, f] = setup();
+  await start(f);
+  const original = game.dnd5e.bastion,
+    settings = game.settings.get;
+  const calls = [];
+  game.settings.get = (m, k) =>
+    k === "bastionRegistry"
+      ? JSON.stringify({
+          version: 2,
+          sites: { "Actor.A": { members: [a.uuid] } },
+          dormant: {},
+        })
+      : settings(m, k);
+  game.dnd5e.bastion = {
+    ...original,
+    advanceAllFacilities: async (...args) => calls.push(args),
+  };
+  try {
+    sh.patchDndBastionAdvance();
+    assert.deepEqual(
+      (
+        await game.dnd5e.bastion.advanceAllFacilities(a, {
+          turn: false,
+          performUpdates: false,
+        })
+      ).updates,
+      [],
+    );
+    await game.dnd5e.bastion.advanceAllFacilities(a);
+    const m = doc("asleep", "ChatMessage");
+    m.type = "bastionTurn";
+    m.system = { orders: [] };
+    m.getAssociatedActor = () => a;
+    await eng.processActorVenturesFromBastionMessage(m);
+    assert.equal(active(f)[0].remainingTurns, 3);
+    assert.equal(calls.length, 0);
+  } finally {
+    game.dnd5e.bastion = original;
+    game.settings.get = settings;
+  }
+});

@@ -1611,6 +1611,10 @@ function patchDndBastionAdvance() {
   bastion.advanceAllFacilities = function(actor, options = {}, ...rest) {
     const batch = batchId;
     return withFacilityVentureLock("native:" + actor.uuid, async () => {
+      const r=registry();
+      if (sleeping(actor,r) || (r?.sites[actor.uuid]?.members.length===0 && !batch)) {
+        return {message:undefined,updates:[]};
+      }
       const hook = Hooks.on("preCreateChatMessage", message => {
         const typed = message.type === "bastionTurn";
         if (!typed && !message.getFlag?.("dnd5e", "bastion")) return;
