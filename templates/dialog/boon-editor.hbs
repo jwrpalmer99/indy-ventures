@@ -16,7 +16,7 @@
 
       <div class="indy-boon-editor-grid" data-boon-rows>
         {{#each boons}}
-          <div class="indy-boon-row" data-boon-id="{{ rowId }}">
+          <div class="indy-boon-row" data-boon-id="{{ rowId }}" data-scope="{{ scope }}" data-reward-img="{{ rewardImg }}">
             <input type="text" class="boon-name" placeholder="{{ localize "INDYVENTURES.BoonEditor.Name" }}" value="{{ name }}">
             <input type="number" class="boon-cost" min="0" step="1" placeholder="{{ localize "INDYVENTURES.BoonEditor.Cost" }}" value="{{ cost }}">
             <input type="text" class="boon-description" placeholder="{{ localize "INDYVENTURES.BoonEditor.Description" }}" value="{{ description }}">

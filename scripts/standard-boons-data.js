@@ -80,7 +80,8 @@ export function buildBoonLine(boon) {
     Math.max(asInt(boon?.turns, 1), 1),
     Math.max(asInt(boon?.costGp, 0), 0),
     Math.max(asInt(boon?.rewardGp, 0), 0),
-    String(boon?.description ?? "").trim(),
+    /[|\r\n]|^text=/.test(boon?.description ?? "")
+      ? "text=" + encodeURIComponent(boon.description) : String(boon?.description ?? "").trim(),
     reward,
     Math.max(asInt(boon?.hirelingsRequired, 0), 0),
     Math.max(asInt(boon?.rewardsAvailable, 1), 1),
@@ -114,7 +115,11 @@ export function parseBoons(text = "") {
       const hasGoldColumns = (parts.length >= 6) && looksNumeric(parts[2]) && looksNumeric(parts[3]);
       const costRaw = hasGoldColumns ? parts[2] : "0";
       const rewardGpRaw = hasGoldColumns ? parts[3] : "0";
-      const descriptionRaw = hasGoldColumns ? parts[4] : parts[2];
+      let descriptionRaw = hasGoldColumns ? parts[4] : parts[2];
+      if (descriptionRaw?.startsWith("text=")) {
+        try { descriptionRaw = decodeURIComponent(descriptionRaw.slice(5)); }
+        catch { /* Keep malformed legacy text. */ }
+      }
       const rewardRaw = hasGoldColumns ? parts[5] : parts[3];
       const hirelingsRaw = hasGoldColumns ? parts[6] : parts[4];
       const rewardsAvailableRaw = hasGoldColumns ? parts[7] : parts[5];

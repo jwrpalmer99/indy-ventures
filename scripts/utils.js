@@ -193,6 +193,10 @@ export function parseBoonsText(boonsText = "") {
           keepParsing = false;
         }
         description = tail.join("|").trim();
+        if (description.startsWith("text=")) {
+          try { description = decodeURIComponent(description.slice(5)); }
+          catch { /* Keep malformed legacy text as written. */ }
+        }
       }
 
       if (!name || !Number.isFinite(cost) || cost < 0) return null;

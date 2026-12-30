@@ -1,3 +1,4 @@
+import { serializeWrites, settle, assertAvailable, updateCurrency } from "./settlement.js";
 import { DICE_STEPS, MODULE_ID, SETTINGS, TEMPLATE_PATHS } from "./constants.js";
 import {
   getFacilityConfig,
@@ -16,9 +17,10 @@ import {
 } from "./utils.js";
 import { moduleLog } from "./logger.js";
 import {
-  canViewActorVentures,
+  sharedParticipants,
   getPreferredVentureUser,
   getVentureSummaryWhisperUserIds,
+  getPrimaryGmUser,
   isIndyVentureFacility,
   isSharedBastionActor,
   withFacilityVentureLock
@@ -226,7 +228,7 @@ async function requestUserRoll({ formula, actor, facility = null, facilityName, 
     rollLabel
   });
 
-  const total = Number(delegated?.total);
+  const total = delegated?.total == null ? NaN : Number(delegated.total);
   if (Number.isFinite(total)) {
     moduleLog("Delegated venture roll result received", {
       actor: actor?.name ?? null,
@@ -803,7 +805,7 @@ function collectActiveVentureModifiers(actor, facility) {
 
       if (modifier.consumePerTurn && (modifier.remainingTurns !== null)) {
         trackedEffects.push({
-          effectId: modifier.effectId,
+          effectId: modifier.effectId, lastTick: effect.getFlag(MODULE_ID, "lastTick"),
           remainingTurns: modifier.remainingTurns,
           durationPath: `${VENTURE_MODIFIER_FLAG}.remainingTurns`,
           ownerType: source.ownerType,
@@ -815,7 +817,7 @@ function collectActiveVentureModifiers(actor, facility) {
 
       if (modifier.successThresholdOverride) {
         growConsumableEffects.push({
-          effectId: modifier.effectId,
+          effectId: modifier.effectId, lastTick: effect.getFlag(MODULE_ID, "lastTick"),
           ownerType: source.ownerType,
           ownerName: source.owner?.name ?? source.owner?.id ?? "",
           ownerUuid: source.owner?.uuid ?? "",
@@ -878,7 +880,7 @@ function collectActiveBastionDurationEffects(actor) {
     if (!duration?.consumePerTurn) continue;
     if (duration.remainingTurns === null) continue;
     trackedEffects.push({
-      effectId: effect.id,
+      effectId: effect.id, lastTick: effect.getFlag(MODULE_ID, "lastTick"),
       remainingTurns: duration.remainingTurns,
       durationPath: `${BASTION_DURATION_FLAG}.remainingTurns`,
       ownerType: "actor",
@@ -888,25 +890,27 @@ function collectActiveBastionDurationEffects(actor) {
     });
   }
   for (const item of actor?.items ?? []) {
-    let duration = getBastionDurationData(item);
-    if (!duration) {
-      for (const effect of item.effects ?? []) {
-        duration = getBastionDurationData(effect);
-        if (duration) break;
-      }
+    const lifetime = getBastionDurationData(item);
+    if (lifetime?.consumePerTurn && lifetime.remainingTurns !== null) {
+      trackedEffects.push({
+        effectId: item.id, lastTick: item.getFlag(MODULE_ID, "lastTick"), documentType: "Item", ownerUuid: actor.uuid,
+        durationPath: BASTION_DURATION_FLAG + ".remainingTurns",
+        remainingTurns: lifetime.remainingTurns
+      });
+      continue;
     }
-    if (!duration?.consumePerTurn) continue;
-    if (duration.remainingTurns === null) continue;
-    trackedEffects.push({
-      effectId: item.id,
-      documentType: "Item",
-      remainingTurns: duration.remainingTurns,
-      durationPath: `${BASTION_DURATION_FLAG}.remainingTurns`,
-      ownerType: "actor",
-      ownerName: actor.name ?? actor.id ?? "",
-      ownerUuid: actor.uuid ?? "",
-      effectName: item.name
-    });
+    // A timed child effect on permanent equipment belongs to the item, not the actor.
+    if (lifetime) continue;
+    for (const effect of item.effects ?? []) {
+      if (effect.disabled || effect.isSuppressed || effectHasVentureModifierDefinition(effect)) continue;
+      const duration = getBastionDurationData(effect);
+      if (!duration?.consumePerTurn || duration.remainingTurns === null) continue;
+      trackedEffects.push({
+        effectId: effect.id, lastTick: effect.getFlag(MODULE_ID, "lastTick"), ownerUuid: item.uuid,
+        durationPath: BASTION_DURATION_FLAG + ".remainingTurns",
+        remainingTurns: duration.remainingTurns
+      });
+    }
   }
   return trackedEffects;
 }
@@ -920,9 +924,7 @@ function collectBastionDurationActors(actor) {
   };
   add(actor);
   if (isSharedBastionActor(actor)) {
-    for (const candidate of game.actors ?? []) {
-      if (candidate?.hasPlayerOwner && !isSharedBastionActor(candidate)) add(candidate);
-    }
+    for (const character of sharedParticipants(actor)) add(character);
   }
   return Array.from(actors.values());
 }
@@ -930,7 +932,7 @@ function collectBastionDurationActors(actor) {
 function queueModifierDurationUsage(usageMap, trackedEffects) {
   for (const tracked of trackedEffects) {
     if (!tracked?.effectId || !tracked?.ownerUuid) continue;
-    const key = `${tracked.ownerUuid}::${tracked.effectId}`;
+    const key = [tracked.ownerUuid, tracked.documentType ?? "ActiveEffect", tracked.effectId].join("::");
     if (usageMap.has(key)) continue;
     usageMap.set(key, tracked);
   }
@@ -939,7 +941,7 @@ function queueModifierDurationUsage(usageMap, trackedEffects) {
 function markModifiersForDeletion(usageMap, trackedEffects, reason = "") {
   for (const tracked of trackedEffects) {
     if (!tracked?.effectId || !tracked?.ownerUuid) continue;
-    const key = `${tracked.ownerUuid}::${tracked.effectId}`;
+    const key = [tracked.ownerUuid, tracked.documentType ?? "ActiveEffect", tracked.effectId].join("::");
     const existing = usageMap.get(key) ?? tracked;
     usageMap.set(key, {
       ...existing,
@@ -950,11 +952,12 @@ function markModifiersForDeletion(usageMap, trackedEffects, reason = "") {
   }
 }
 
-async function decrementModifierDurations(usageMap) {
+async function decrementModifierDurations(usageMap, batchId) {
   if (!usageMap?.size) return;
 
   const byOwner = new Map();
   for (const tracked of usageMap.values()) {
+    if (tracked.lastTick === batchId) continue;
     if (tracked.forceDelete) {
       const ownerKey = tracked.ownerUuid;
       const ownerEntry = byOwner.get(ownerKey) ?? { updates: [], deletes: [], itemUpdates: [], itemDeletes: [], debug: [] };
@@ -989,6 +992,7 @@ async function decrementModifierDurations(usageMap) {
       const updates = tracked.documentType === "Item" ? ownerEntry.itemUpdates : ownerEntry.updates;
       updates.push({
         _id: tracked.effectId,
+        "flags.indy-ventures.lastTick": batchId,
         [tracked.durationPath || `${VENTURE_MODIFIER_FLAG}.remainingTurns`]: nextRemaining
       });
     }
@@ -1272,7 +1276,7 @@ async function requestCoverageDecisionFromOwner({
       resolve({ choice: "decline", timedOut: true, userId: targetUser.id });
     }, timeoutMs);
 
-    pendingCoverageRequests.set(requestId, { resolve, timeout });
+    pendingCoverageRequests.set(requestId, { resolve, timeout, targetUserId: targetUser.id });
     emitSocket({
       type: "coveragePrompt",
       requestId,
@@ -1650,6 +1654,8 @@ async function processSingleVenture(facility, actor, wallet, turnId, modifierDur
   const profitRoll = profitRollResult?.roll ?? profitRollResult;
   const lossRoll = lossRollResult?.roll ?? lossRollResult;
 
+  // Currency may have changed while the player was choosing a roll.
+  Object.assign(wallet, createCoverageWallet(actor));
   const rawProfitRollTotal = Number(profitRoll.total);
   const profitRollBonus = effectModifiers.aggregate.profitRollBonus;
   const profitRollTotal = Math.max(rawProfitRollTotal + profitRollBonus, 0);
@@ -1818,7 +1824,7 @@ async function processSingleVenture(facility, actor, wallet, turnId, modifierDur
     state.streak = 0;
   }
 
-  const parsedBoons = parseBoonsFromConfig(config);
+  const parsedBoons = state.failed ? [] : parseBoonsFromConfig(config);
   const groupLimitMap = buildGroupLimitMap(parsedBoons);
   const groupPurchaseCountMap = buildGroupPurchaseCountMap(parsedBoons, state);
   const boons = parsedBoons.map((boon, index) => {
@@ -1973,7 +1979,19 @@ async function processSingleVenture(facility, actor, wallet, turnId, modifierDur
     consumedOnGrowEffects
   });
 
-  await updateFacilityVenture(facility, config, state);
+  // Recompute the agreed debit from current funds after the coverage dialog too.
+  if (wallet.dirty) {
+    await settle(facility, {
+      action: "deficit", turnId, payer: actor.uuid, gp: characterCovered
+    }, async stage => {
+      Object.assign(wallet, createCoverageWallet(actor));
+      const spend = coveredByInventory ? spendFromInventory : spendFromGp;
+      if (!spend(wallet, characterCovered)) throw new Error("Wallet changed before settlement.");
+      await updateCurrency(actor, buildWalletUpdateData(wallet));
+      await stage("record venture");
+      await updateFacilityVenture(facility, config, state);
+    });
+  } else await updateFacilityVenture(facility, config, state);
 
   return {
     facilityId: facility.id,
@@ -2023,29 +2041,44 @@ async function processSingleVenture(facility, actor, wallet, turnId, modifierDur
 }
 
 async function postVentureSummary(actor, results, sourceMessage) {
-  const renderTemplate = getRenderTemplate();
-  const content = await renderTemplate(TEMPLATE_PATHS.chatSummary, {
-    actor,
-    results,
-    moduleId: MODULE_ID
-  });
+  // A chat document is delivered in full. Group rows by identical audience before rendering.
+  const audiences = new Map();
+  for (const row of results) {
+    const whisper = getVentureSummaryWhisperUserIds(actor, [row]) ?? undefined;
+    const key = JSON.stringify(whisper);
+    if (!audiences.has(key)) audiences.set(key, { whisper, rows: [] });
+    audiences.get(key).rows.push(row);
+  }
+  for (const { whisper, rows } of audiences.values()) {
+    if (whisper && !whisper.length) continue;
+    const content = await getRenderTemplate()(TEMPLATE_PATHS.chatSummary, {
+      actor, results: rows, moduleId: MODULE_ID
+    });
+    await ChatMessage.implementation.create({
+      content, speaker: getSpeaker(actor), whisper,
+      flags: { [MODULE_ID]: {
+        type: "ventureSummary", actorUuid: actor.uuid,
+        sourceMessageUuid: sourceMessage.uuid, results: rows
+      } }
+    });
+  }
+}
 
-  return ChatMessage.implementation.create({
-    content,
-    speaker: getSpeaker(actor),
-    whisper: getVentureSummaryWhisperUserIds(actor, results) ?? undefined,
-    flags: {
-      [MODULE_ID]: {
-        type: "ventureSummary",
-        actorUuid: actor.uuid,
-        sourceMessageUuid: sourceMessage.uuid,
-        results
-      }
+export async function processActorVenturesFromBastionMessage(message) {
+  // Different actors may share effect owners. Finish the previous message before collecting them again.
+  if (!game.user?.isGM || !getBastionTurnData(message)) return;
+  return withFacilityVentureLock("turns", async () => {
+    try {
+      return await processTurn(message);
+    } catch (error) {
+      await message.setFlag(MODULE_ID, "incomplete", true);
+      ui.notifications.warn("Indy Ventures could not finish this turn. Check the error before retrying.");
+      throw error;
     }
   });
 }
 
-export async function processActorVenturesFromBastionMessage(message) {
+async function processTurn(message) {
   if (!game.user.isGM) return;
   if (!game.settings.get(MODULE_ID, SETTINGS.integrateBastion)) return;
   if (message?.isRoll || (Array.isArray(message?.rolls) && message.rolls.length > 0)) return;
@@ -2060,11 +2093,7 @@ export async function processActorVenturesFromBastionMessage(message) {
     processedBastionMessages.add(messageKey);
     return;
   }
-  const primaryGmId = game.users
-    .filter(user => user.active && user.isGM)
-    .map(user => user.id)
-    .sort()[0];
-  if (game.user.id !== primaryGmId) return;
+  if (game.user.id !== getPrimaryGmUser()?.id || message.getFlag?.(MODULE_ID, "calendarOnly")) return;
 
   const bastionData = getBastionTurnData(message);
   if (!bastionData || !Array.isArray(bastionData.orders)) return;
@@ -2084,11 +2113,10 @@ export async function processActorVenturesFromBastionMessage(message) {
       });
       return;
     }
-    processedActorTurnKeys.add(actorTurnKey);
   }
 
-  processedBastionMessages.add(messageKey);
-
+  const failures = [];
+  const batchId = message.getFlag?.(MODULE_ID, "batchId") || messageKey;
   const wallet = {
     ...createCoverageWallet(actor)
   };
@@ -2106,16 +2134,19 @@ export async function processActorVenturesFromBastionMessage(message) {
   const bastionDurationEffects = collectBastionDurationActors(actor)
     .flatMap(durationActor => collectActiveBastionDurationEffects(durationActor));
   queueModifierDurationUsage(modifierDurationUsage, bastionDurationEffects);
-  const standardBoonsProcessed = await processStandardBoonTurn(actor, turnId);
+  await serializeWrites(() => processStandardBoonTurn(actor, turnId));
 
   const preparedVentures = [];
   const ventureFacilities = facilities.filter(isIndyVentureFacility);
   for (const facility of ventureFacilities) {
     try {
-      const prepared = prepareSingleVentureTurn(facility, actor, turnId, modifierDurationUsage);
+      assertAvailable(facility);
+      if (getFacilityState(facility).turnId === turnId) continue;
+      const prepared = prepareSingleVentureTurn(facility, actor, turnId, new Map());
       if (!prepared) continue;
       preparedVentures.push(dispatchPreparedVentureRolls(prepared));
     } catch (error) {
+      failures.push(facility.id);
       moduleLog("Bastion venture preparation failed for facility", {
         actor: actor.name,
         actorUuid: actor.uuid,
@@ -2144,12 +2175,26 @@ export async function processActorVenturesFromBastionMessage(message) {
   for (const prepared of preparedVentures) {
     const { facility } = prepared;
     try {
-      const result = await withFacilityVentureLock(
-        facility.uuid,
-        () => processSingleVenture(facility, actor, wallet, turnId, modifierDurationUsage, prepared)
-      );
+      const rolls = await Promise.all([prepared.profitRollPromise, prepared.lossRollPromise]);
+      for (const roll of rolls) if (roll.error) throw roll.error;
+      const result = await serializeWrites(async () => {
+        assertAvailable(facility);
+        const usage = new Map();
+        const fresh = prepareSingleVentureTurn(facility, actor, turnId, usage);
+        if (!fresh) return null;
+        if (fresh.rolledProfitDie !== prepared.rolledProfitDie || fresh.lossDie !== prepared.lossDie) {
+          throw new Error("Venture dice changed during the prompt. Retry this turn.");
+        }
+        [fresh.profitRollPromise, fresh.lossRollPromise] = rolls;
+        const row = await processSingleVenture(facility, actor, wallet, turnId, usage, fresh);
+        for (const [key, tracked] of usage) {
+          if (tracked.forceDelete || !modifierDurationUsage.has(key)) modifierDurationUsage.set(key, tracked);
+        }
+        return row;
+      });
       if (result) results.push(result);
     } catch (error) {
+      failures.push(facility.id);
       moduleLog("Bastion venture processing failed for facility", {
         actor: actor.name,
         actorUuid: actor.uuid,
@@ -2162,34 +2207,19 @@ export async function processActorVenturesFromBastionMessage(message) {
     }
   }
 
-  if (wallet.dirty) {
-    await actor.update(buildWalletUpdateData(wallet));
-  }
-
-  await decrementModifierDurations(modifierDurationUsage);
-  if (!results.length) {
-    await message.setFlag(MODULE_ID, "processed", true);
-    moduleLog("Bastion venture processing complete", {
-      actor: actor.name,
-      facilitiesProcessed: 0,
-      gpAfter: getWalletCurrency(wallet, "gp"),
-      standardBoonsProcessed,
-      bastionDurationsProcessed: bastionDurationEffects.length
-    });
-    return;
-  }
-  moduleLog("Bastion venture processing complete", {
-    actor: actor.name,
-    facilitiesProcessed: results.length,
-    gpAfter: getWalletCurrency(wallet, "gp"),
-    standardBoonsProcessed,
-    bastionDurationsProcessed: bastionDurationEffects.length
-  });
-
-  await message.setFlag(MODULE_ID, "processed", true);
-  if (game.settings.get(MODULE_ID, SETTINGS.postChatSummary)) {
+  await decrementModifierDurations(modifierDurationUsage, batchId);
+  if (results.length && game.settings.get(MODULE_ID, SETTINGS.postChatSummary)) {
     await postVentureSummary(actor, results, message);
   }
+  if (failures.length) {
+    await message.setFlag(MODULE_ID, "incomplete", true);
+    ui.notifications.warn("Indy Ventures could not finish " + actor.name + ". Retry this turn before advancing.");
+    return;
+  }
+  if (message.getFlag?.(MODULE_ID, "incomplete")) await message.unsetFlag(MODULE_ID, "incomplete");
+  await message.setFlag(MODULE_ID, "processed", true);
+  processedBastionMessages.add(messageKey);
+  if (dedupKey) processedActorTurnKeys.add(actor.uuid + "::" + dedupKey);
 }
 
 let socketRegistered = false;
@@ -2254,7 +2284,7 @@ async function onRollPrompt(payload) {
       facilityName: payload.facilityName,
       rollLabel: payload.rollLabel
     });
-    const parsed = Number(roll?.total);
+    const parsed = roll?.total == null ? NaN : Number(roll.total);
     total = Number.isFinite(parsed) ? parsed : null;
   } catch (error) {
     moduleLog("Roll prompt: delegated roll failed", {
@@ -2278,7 +2308,7 @@ function onRollPromptAck(payload) {
   if (!game.user.isGM) return;
   if (payload.gmUserId !== game.user.id) return;
   const pending = pendingRollRequests.get(payload.requestId);
-  if (!pending) return;
+  if (!pending || pending.targetUserId !== payload.userId) return;
   pending.acked = true;
   clearTimeout(pending.ackTimeout);
   moduleLog("Delegated venture roll prompt acknowledged", {
@@ -2292,7 +2322,7 @@ function onCoverageResponse(payload) {
   if (!game.user.isGM) return;
   if (payload.gmUserId !== game.user.id) return;
   const pending = pendingCoverageRequests.get(payload.requestId);
-  if (!pending) return;
+  if (!pending || pending.targetUserId !== payload.userId) return;
   clearTimeout(pending.timeout);
   pending.resolve({
     choice: String(payload.choice ?? "decline"),
@@ -2306,7 +2336,7 @@ function onRollResponse(payload) {
   if (!game.user.isGM) return;
   if (payload.gmUserId !== game.user.id) return;
   const pending = pendingRollRequests.get(payload.requestId);
-  if (!pending) return;
+  if (!pending || pending.targetUserId !== payload.userId) return;
   pending.finish({
     total: payload.total,
     userId: payload.userId,

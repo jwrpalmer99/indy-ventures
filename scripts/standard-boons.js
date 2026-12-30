@@ -1,7 +1,8 @@
+import { pendingSettlement, serializeWrites, settle, assertAvailable, updateCurrency, sendActionRequest } from "./settlement.js";
 import { MODULE_ID } from "./constants.js";
 import { grantBoonReward } from "./chat.js";
-import { canManageActorVentures, isIndyVentureFacility, isSharedBastionActor, isSharedBastionSheetInEditMode, withFacilityVentureLock } from "./shared-bastion.js";
-import { activeBoonStarts, asInt, assignedBoonHirelings, boonClaimCount, buildBoonLine, limit, parseBoons, rewardReferenceText, spendCurrencyGp } from "./standard-boons-data.js";
+import { getPrimaryGmUser, canManageActorVentures, isIndyVentureFacility, isSharedBastionActor, isSharedBastionSheetInEditMode } from "./shared-bastion.js";
+import { asInt, assignedBoonHirelings, boonClaimCount, buildBoonLine, limit, parseBoons, rewardReferenceText, spendCurrencyGp } from "./standard-boons-data.js";
 import { getActorGp, resolveRewardDocumentSync } from "./utils.js";
 
 const FLAG = "standardBoons";
@@ -24,14 +25,8 @@ function actionResult(ok, level, key, data = {}, notify = true) {
   return { ok, level, message };
 }
 
-function getPrimaryGmUser() {
-  return game.users
-    .filter(user => user.active && user.isGM)
-    .sort((a, b) => a.id.localeCompare(b.id))[0] ?? null;
-}
-
 function shouldDelegateSharedBoonAction(facility) {
-  if (!isSharedBastionActor(facility?.actor)) return false;
+  if (!facility?.actor) return false;
   const primaryGm = getPrimaryGmUser();
   if (!primaryGm) return !game.user?.isGM;
   return primaryGm.id !== game.user.id;
@@ -49,15 +44,17 @@ async function requestSharedBoonAction(action, facility, buttonData = {}) {
     }, 60_000);
 
     pendingStandardBoonActionRequests.set(requestId, { resolve, timeout });
-    game.socket?.emit(SOCKET_NAMESPACE, {
+    sendActionRequest({
       type: "standardBoonActionRequest",
       requestId,
       gmUserId: primaryGm.id,
-      userId: game.user.id,
       action,
       facilityUuid: facility.uuid,
       buttonData
-    });
+    }).catch(() => onStandardBoonActionResponse({
+      requestId, targetUserId: game.user.id, ok: false, level: "warn",
+      message: game.i18n.localize("INDYVENTURES.SharedBastion.ActionFailed")
+    }));
   });
 
   if (response?.timedOut) return actionResult(false, "warn", "INDYVENTURES.SharedBastion.ActionTimedOut");
@@ -121,7 +118,7 @@ function serializeBoonRows(root) {
 function getActorData(actor) {
   const raw = actor?.getFlag?.(MODULE_ID, FLAG) ?? {};
   return {
-    totalPerTurn: limit(raw.totalPerTurn, 1),
+    totalPerTurn: raw.totalPerTurn === null ? null : limit(raw.totalPerTurn, 1),
     turnId: String(raw.turnId ?? ""),
     startedThisTurn: Math.max(asInt(raw.startedThisTurn, 0), 0)
   };
@@ -175,14 +172,8 @@ function canUseStandardBoons(actor, user = game.user) {
   return canManageActorVentures(actor, user);
 }
 
-function actorActiveBoonStarts(actor) {
-  return (actor.itemTypes?.facility ?? []).reduce((total, facility) => (
-    total + activeBoonStarts(getFacilityData(facility).active)
-  ), 0);
-}
-
 function gpUpdate(actor, nextGp) {
-  return actor.update({ "system.currency.gp": Math.max(asInt(nextGp, 0), 0) });
+  return updateCurrency(actor, { "system.currency.gp": Math.max(asInt(nextGp, 0), 0) });
 }
 
 function getBoonCostActor(actor, requestingUser = game.user) {
@@ -204,8 +195,8 @@ function currentCounts(actor, facility) {
   return {
     actorData,
     facilityData,
-    totalStarted: Math.min(actorData.startedThisTurn, actorActiveBoonStarts(actor)),
-    roomStarted: Math.min(roomStarted, activeBoonStarts(facilityData.active))
+    totalStarted: actorData.startedThisTurn,
+    roomStarted: roomStarted
   };
 }
 
@@ -244,7 +235,10 @@ async function startBoon(facility, index, key, requestingUser = game.user, { del
   if (!canUseStandardBoons(actor, requestingUser)) {
     return actionResult(false, "warn", "INDYVENTURES.StandardBoons.NotOwner", {}, notify);
   }
-  return withFacilityVentureLock(facility.uuid, async () => {
+  return serializeWrites(async () => {
+    if (!canUseStandardBoons(actor, requestingUser) || pendingSettlement(facility)) {
+      return actionResult(false, "warn", "INDYVENTURES.SharedBastion.ActionFailed", {}, notify);
+    }
     const actorData = getActorData(actor);
     const facilityData = getFacilityData(facility);
     const boons = parseBoons(facilityData.boonsText);
@@ -253,11 +247,8 @@ async function startBoon(facility, index, key, requestingUser = game.user, { del
     if (!boon) return actionResult(false, "warn", "INDYVENTURES.StandardBoons.MissingBoon", {}, notify);
 
     const turnId = actorData.turnId || facilityData.turnId || "";
-    const totalStarted = Math.min(actorData.startedThisTurn, actorActiveBoonStarts(actor));
-    const roomStarted = Math.min(
-      actorData.turnId && (facilityData.turnId !== actorData.turnId) ? 0 : facilityData.startedThisTurn,
-      activeBoonStarts(facilityData.active)
-    );
+    const totalStarted = actorData.startedThisTurn;
+    const roomStarted = actorData.turnId && facilityData.turnId !== actorData.turnId ? 0 : facilityData.startedThisTurn;
     if ((actorData.totalPerTurn !== null) && (totalStarted >= actorData.totalPerTurn)) {
       return actionResult(false, "warn", "INDYVENTURES.StandardBoons.TotalLimitReached", {}, notify);
     }
@@ -305,18 +296,28 @@ async function startBoon(facility, index, key, requestingUser = game.user, { del
         complete: false
       }
     ];
-    await actor.setFlag(MODULE_ID, FLAG, {
-      ...actorData,
-      turnId,
-      startedThisTurn: totalStarted + 1
+    await settle(facility, {
+      action: "start", boon: active.at(-1).id, name: boon.name, turnId,
+      payer: costActor?.uuid, gp: boon.costGp, actorStarts: totalStarted, roomStarts: roomStarted
+    }, async stage => {
+      if (boon.costGp) {
+        const payment = spendCurrencyGp(costActor.system.currency, boon.costGp);
+        if (!payment) throw new Error("Wallet changed before payment.");
+        await updateCurrency(costActor, payment);
+      }
+      await stage("record starts");
+      await actor.setFlag(MODULE_ID, FLAG, {
+        ...actorData, turnId, startedThisTurn: totalStarted + 1
+      });
+      if (getActorData(actor).startedThisTurn !== totalStarted + 1) throw new Error("Could not record the bastion start.");
+      await facility.setFlag(MODULE_ID, FLAG, {
+        ...facilityData, turnId, startedThisTurn: roomStarted + 1, active
+      });
+      const saved = getFacilityData(facility);
+      if (saved.startedThisTurn !== roomStarted + 1 || !saved.active.some(entry => entry.id === active.at(-1).id)) {
+        throw new Error("Could not record the facility start.");
+      }
     });
-    await facility.setFlag(MODULE_ID, FLAG, {
-      ...facilityData,
-      turnId,
-      startedThisTurn: roomStarted + 1,
-      active
-    });
-    if (boon.costGp) await costActor.update(costUpdate);
     const result = actionResult(true, "info", "INDYVENTURES.StandardBoons.Started", {
       boon: boon.name,
       room: facility.name
@@ -335,7 +336,10 @@ async function collectBoon(facility, id, requestingUser = game.user, { delegate 
   if (!canUseStandardBoons(actor, requestingUser)) {
     return actionResult(false, "warn", "INDYVENTURES.StandardBoons.NotOwner", {}, notify);
   }
-  return withFacilityVentureLock(facility.uuid, async () => {
+  return serializeWrites(async () => {
+    if (!canUseStandardBoons(actor, requestingUser) || pendingSettlement(facility)) {
+      return actionResult(false, "warn", "INDYVENTURES.SharedBastion.ActionFailed", {}, notify);
+    }
     const data = getFacilityData(facility);
     const boon = data.active.find(entry => entry.id === id);
     if (!boon || !boon.complete) return actionResult(false, "warn", "", {}, notify);
@@ -353,31 +357,34 @@ async function collectBoon(facility, id, requestingUser = game.user, { delegate 
     if (!rewardActor) {
       return actionResult(false, "warn", "INDYVENTURES.StandardBoons.NoCollectingCharacter", {}, notify);
     }
-    let rewardName = null;
-    if (boon.rewardUuid) {
-      try {
-        rewardName = await grantBoonReward(rewardActor, facility, boon, requestingUser, {
-          allowVentureModifier: false,
-          rollDurationFormula: false,
-          quantity: claimCount
-        });
-      } catch (error) {
-        const message = String(error?.message ?? error);
-        if (notify && message) ui.notifications?.error?.(message);
-        return { ok: false, level: "error", message };
-      }
-    }
     const gpReward = boon.rewardGp * claimCount;
-    if (gpReward) await gpUpdate(rewardActor, getActorGp(rewardActor) + gpReward);
+    let rewardName;
     const nextClaimedUserIds = sharedBastion
       ? (restrictToOnePerPlayer ? Array.from(new Set([...claimedUserIds, requestingUser.id])) : [...claimedUserIds, requestingUser.id])
       : [];
     const nextActive = !sharedBastion || nextClaimedUserIds.length >= boon.rewardsAvailable
       ? data.active.filter(entry => entry.id !== id)
       : data.active.map(entry => entry.id === id ? { ...entry, claimedUserIds: nextClaimedUserIds } : entry);
-    await facility.setFlag(MODULE_ID, FLAG, {
-      ...data,
-      active: nextActive
+    await settle(facility, {
+      action: "collect", boon: id, name: boon.name, recipient: rewardActor.uuid,
+      player: requestingUser.id, gp: gpReward, quantity: claimCount, reward: boon.rewardUuid
+    }, async stage => {
+      if (boon.rewardUuid) {
+        rewardName = await grantBoonReward(rewardActor, facility, boon, requestingUser, {
+          allowVentureModifier: false, rollDurationFormula: false, quantity: claimCount
+        });
+      }
+      if (gpReward) {
+        await stage("credit gold");
+        await gpUpdate(rewardActor, getActorGp(rewardActor) + gpReward);
+      }
+      await stage("record claim");
+      await facility.setFlag(MODULE_ID, FLAG, { ...data, active: nextActive });
+      const saved = getFacilityData(facility).active.find(entry => entry.id === id);
+      const expected = nextActive.find(entry => entry.id === id);
+      if (saved?.claimedUserIds.length !== expected?.claimedUserIds.length) {
+        throw new Error("Could not record the claim.");
+      }
     });
     const notificationKey = rewardName && boon.rewardGp
       ? "INDYVENTURES.StandardBoons.CollectedRewardGold"
@@ -415,7 +422,10 @@ async function cancelBoon(facility, id, requestingUser = game.user, { delegate =
   if (!canUseStandardBoons(actor, requestingUser)) {
     return actionResult(false, "warn", "INDYVENTURES.StandardBoons.NotOwner", {}, notify);
   }
-  return withFacilityVentureLock(facility.uuid, async () => {
+  return serializeWrites(async () => {
+    if (!canUseStandardBoons(actor, requestingUser) || pendingSettlement(facility)) {
+      return actionResult(false, "warn", "INDYVENTURES.SharedBastion.ActionFailed", {}, notify);
+    }
     const data = getFacilityData(facility);
     const boon = data.active.find(entry => entry.id === id);
     if (!boon || boon.complete) return actionResult(false, "warn", "INDYVENTURES.StandardBoons.MissingBoon", {}, notify);
@@ -449,7 +459,10 @@ async function deleteCompletedBoon(facility, id, requestingUser = game.user, { d
   if (!requestingUser?.isGM) {
     return actionResult(false, "warn", "INDYVENTURES.StandardBoons.GMOnly", {}, notify);
   }
-  return withFacilityVentureLock(facility.uuid, async () => {
+  return serializeWrites(async () => {
+    if (!canUseStandardBoons(actor, requestingUser) || pendingSettlement(facility)) {
+      return actionResult(false, "warn", "INDYVENTURES.SharedBastion.ActionFailed", {}, notify);
+    }
     const data = getFacilityData(facility);
     const boon = data.active.find(entry => entry.id === id);
     if (!boon || !boon.complete) return actionResult(false, "warn", "INDYVENTURES.StandardBoons.MissingBoon", {}, notify);
@@ -724,7 +737,7 @@ function renderActorPanel(root, actor, editMode = false) {
   if (!bastion) return;
   bastion.querySelector(".indy-standard-boons-actor")?.remove();
   const data = getActorData(actor);
-  const started = Math.min(data.startedThisTurn, actorActiveBoonStarts(actor));
+  const started = data.startedThisTurn;
   const limitDisplay = data.totalPerTurn === null ? "∞" : data.totalPerTurn;
   const panel = root.ownerDocument.createElement("div");
   panel.classList.add("indy-standard-boons-actor");
@@ -762,14 +775,16 @@ export async function processStandardBoonTurn(actor, turnId) {
   if (!game.user?.isGM || !actor || actor.type !== "character") return 0;
   let changed = 0;
   const actorData = getActorData(actor);
-  await actor.setFlag(MODULE_ID, FLAG, {
+  if (actorData.turnId !== turnId) await actor.setFlag(MODULE_ID, FLAG, {
     ...actorData,
     turnId,
     startedThisTurn: 0
   });
+  if (getActorData(actor).turnId !== turnId) throw new Error("Could not record the bastion turn.");
   for (const facility of actor.itemTypes?.facility ?? []) {
     const data = getFacilityData(facility);
-    if (!data.active.length && !data.boonsText.trim()) continue;
+    if (data.turnId === turnId || (!data.active.length && !data.boonsText.trim())) continue;
+    assertAvailable(facility);
     const active = data.active.map(entry => {
       if (entry.complete) return entry;
       const remainingTurns = Math.max(entry.remainingTurns - 1, 0);
@@ -785,19 +800,20 @@ export async function processStandardBoonTurn(actor, turnId) {
       startedThisTurn: 0,
       active
     });
+    if (getFacilityData(facility).turnId !== turnId) throw new Error("Could not record the facility turn.");
     changed += 1;
   }
   return changed;
 }
 
-async function onStandardBoonActionRequest(payload) {
-  if (!game.user?.isGM || (payload.gmUserId !== game.user.id)) return;
+export async function onStandardBoonActionRequest(payload) {
+  if (!game.user?.isGM || payload.gmUserId !== game.user.id || getPrimaryGmUser()?.id !== game.user.id) return;
 
   const requestingUser = game.users.get(payload.userId);
   let result = null;
   try {
     const facility = await fromUuid(String(payload.facilityUuid ?? ""));
-    if (!requestingUser || !facility || (facility.documentName !== "Item")) {
+    if (!requestingUser?.active || !facility?.actor || facility.type !== "facility" || isIndyVentureFacility(facility)) {
       result = actionResult(false, "warn", "INDYVENTURES.SharedBastion.ActionFailed", {}, false);
     } else if (payload.action === "startStandardBoon") {
       result = await startBoon(
@@ -864,8 +880,7 @@ function registerStandardBoonSocket() {
   standardBoonSocketRegistered = true;
   game.socket.on(SOCKET_NAMESPACE, async payload => {
     if (!payload || (typeof payload !== "object")) return;
-    if (payload.type === "standardBoonActionRequest") await onStandardBoonActionRequest(payload);
-    else if (payload.type === "standardBoonActionResponse") onStandardBoonActionResponse(payload);
+    if (payload.type === "standardBoonActionResponse") onStandardBoonActionResponse(payload);
   });
 }
 
