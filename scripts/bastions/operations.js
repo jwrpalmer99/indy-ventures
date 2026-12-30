@@ -1,3 +1,4 @@
+import { recalculate } from "./levels.js";
 import { MODULE_ID, SETTINGS } from "../constants.js";
 import { characters, emptyRegistry, validate } from "./registry.js";
 let tail = Promise.resolve();
@@ -30,6 +31,7 @@ export function authority(store) {
 }
 export async function saveRegistry(store, r) {
   authority(store);
+  recalculate(r, store.actors);
   const errors = validate(r, store.actors);
   if (errors.length) throw Error(errors.join(", "));
   const current = store.read("registry");

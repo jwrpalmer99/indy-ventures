@@ -1,3 +1,5 @@
+import {recalculate,siteLevel,slots} from "./bastions/levels.js";
+import {worldStore,exclusive,saveRegistry} from "./bastions/operations.js";
 import {registry,characters,sleeping,route} from "./bastions/registry.js";
 import {role,restore} from "./bastions/access.js";
 import { MODULE_ID, SETTINGS, TEMPLATE_PATHS } from "./constants.js";
@@ -180,6 +182,11 @@ export function getFacilitySlotLimit(table, level) {
 }
 
 export function getSharedBastionFacilitySlotLimits(actor = null) {
+  const r=registry(),site=r?.sites[actor?.uuid];
+  if (r) return site ? {
+    enabled: site.slots?.enabled ?? r.defaults.slots?.enabled ?? false,
+    ...slots(r,site,getSharedBastionLevel(actor))
+  } : {enabled:false};
   const config = getSharedBastionConfig();
   const enabled = Boolean(config.enabled && config.facilitySlots.enabled && (!actor || isSharedBastionActor(actor)));
   const level = getActorBastionLevel(actor);
@@ -240,6 +247,8 @@ function normalizeBastionLevel(value, fallback = null, minimum = 1) {
 }
 
 export function getSharedBastionLevel(actor, { fallbackToActor = true } = {}) {
+  const site=registry()?.sites[actor?.uuid];
+  if(site)return siteLevel(site,characters());
   const configured = isSharedBastionActor(actor)
     ? normalizeBastionLevel(actor.getFlag?.(MODULE_ID, SHARED_BASTION_LEVEL_FLAG), null)
     : null;
@@ -315,23 +324,7 @@ export function applySharedBastionFacilitySlots() {
     originalDndFacilityAdvancement = foundry.utils.deepClone(advancement);
   }
 
-  const config = getSharedBastionConfig();
-  const useOverride = config.enabled && config.facilitySlots.enabled;
-
-  advancement.basic = foundry.utils.deepClone(sortSlotTable(originalDndFacilityAdvancement.basic));
-  advancement.special = foundry.utils.deepClone(sortSlotTable(originalDndFacilityAdvancement.special));
-
-  moduleLog("Applied shared bastion facility slot configuration", {
-    enabled: useOverride,
-    basic: advancement.basic,
-    dndSpecial: advancement.special,
-    normalSpecial: useOverride
-      ? parseFacilitySlotTable(config.facilitySlots.normalSpecial, getDefaultFacilitySlotTable("normalSpecial"))
-      : {},
-    ventureSpecial: useOverride
-      ? parseFacilitySlotTable(config.facilitySlots.ventureSpecial, getDefaultFacilitySlotTable("ventureSpecial"))
-      : {}
-  });
+  // Never change the native slot tables shared by other actors.
 }
 
 function normalizeActorUuid(value) {
@@ -1679,7 +1672,7 @@ function patchDndFacilityBrowserLevel() {
       const actor = facilitySearchHost;
       const level = getSharedBastionLevel(actor);
       const current = Number(options.filters?.locked?.additional?.level?.max ?? 0);
-      if (actor && level > current) {
+      if (actor && level !== current) {
         foundry.utils.setProperty(options, "filters.locked.additional.level.max", level);
         moduleLog("Adjusted D&D facility browser level filter for shared bastion", {
           actor: actor.name,
@@ -1693,7 +1686,25 @@ function patchDndFacilityBrowserLevel() {
   };
 }
 
+export function bastionStore(){
+  return worldStore(()=>game.user?.isGM&&game.user.id===getPrimaryGmUser()?.id);
+}
+export async function refreshRosterLevels(){
+  const store=bastionStore();
+  if(!store.primary() || !registry())return;
+  await exclusive(async()=>{
+    const r=registry();
+    if(recalculate(r,store.actors))await saveRegistry(store,r);
+  });
+}
 export function registerSharedBastionHooks() {
+  Hooks.on("updateActor",(actor,change)=>{
+    if (change.ownership) syncSharedBastionActorOwnership();
+    if (change.system) refreshRosterLevels();
+  });
+  for(const hook of ["createItem","updateItem","deleteItem"]){
+    Hooks.on(hook,item=>{if(item.type==="class")refreshRosterLevels()});
+  }
   const onActorSheetRender = (sheet, html) => {
     markSharedBastionOnlySheet(sheet, html);
     bindSharedBastionTab(sheet, html);
