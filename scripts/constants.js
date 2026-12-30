@@ -10,6 +10,9 @@ export const TEMPLATE_PATHS = {
 export const DICE_STEPS = ["d4", "d6", "d8", "d10", "d12"];
 
 export const SETTINGS = {
+  registry: "bastionRegistry",
+  operations: "bastionOperations",
+  backup: "bastionBackup",
   integrateBastion: "integrateBastion",
   postChatSummary: "postChatSummary",
   hideVentureHirelings: "hideVentureHirelings",

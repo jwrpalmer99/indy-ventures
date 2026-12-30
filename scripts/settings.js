@@ -7,6 +7,10 @@ import {
 } from "./shared-bastion.js";
 
 export function registerSettings() {
+  // Replace full snapshots, including removed keys. Foundry merges object settings.
+  for (const key of [SETTINGS.registry, SETTINGS.operations, SETTINGS.backup]) {
+    game.settings.register(MODULE_ID, key, { scope: "world", config: false, type: String, default: "" });
+  }
   game.settings.register(MODULE_ID, SETTINGS.integrateBastion, {
     name: "INDYVENTURES.Settings.IntegrateBastion.Name",
     hint: "INDYVENTURES.Settings.IntegrateBastion.Hint",
