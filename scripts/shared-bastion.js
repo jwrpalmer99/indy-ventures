@@ -30,8 +30,9 @@ const facilityVentureLocks = new Map();
 const sharedBastionSheetModes = new WeakMap();
 const SHARED_BASTION_SHEET_CLASS_ID = `${MODULE_ID}.SharedBastionActorSheet`;
 const SHARED_BASTION_LEVEL_FLAG = "bastionLevel";
-let dndBastionAdvancePatched = false;
+const patchedBastions = new WeakSet();
 let dndFacilityBrowserPatched = false;
+let facilitySearchHost = null;
 let originalDndFacilityAdvancement = null;
 let sharedBastionActorSheetClass = null;
 let sharedBastionActorSheetRegistered = false;
@@ -189,7 +190,10 @@ export function getSharedBastionFacilitySlotLimits(actor = null) {
 
 export function isIndyVentureFacility(facilityOrData) {
   if (!facilityOrData) return false;
-  if (facilityOrData.getFlag) return facilityOrData.getFlag(MODULE_ID, "config")?.enabled === true;
+  // Failed ventures still occupy a venture slot, even when operations are disabled.
+  if (facilityOrData.getFlag) return facilityOrData.getFlag(MODULE_ID, "config")?.enabled === true
+    || facilityOrData.getFlag(MODULE_ID, "state")?.failed === true;
+  if (facilityOrData.flags?.[MODULE_ID]?.state?.failed) return true;
   return foundry.utils.getProperty(facilityOrData, `flags.${MODULE_ID}.config.enabled`) === true;
 }
 
@@ -240,7 +244,7 @@ export function getSharedBastionLevel(actor, { fallbackToActor = true } = {}) {
   if (configured !== null) return configured;
   if (!fallbackToActor) return null;
   const actorLevel = normalizeBastionLevel(actor?.system?.details?.level, 0, 0) ?? 0;
-  if (isSharedBastionActor(actor) && actorLevel < getBastionMinimumLevel()) return getBastionMinimumLevel();
+
   return actorLevel;
 }
 
@@ -453,6 +457,12 @@ export function getPreferredVentureUser(actor, permission = "OWNER", facility = 
   const activeOwners = game.users
     .filter(user => user.active && actor.testUserPermission(user, "OWNER"));
   return activeOwners.find(user => !user.isGM) ?? activeOwners[0] ?? null;
+}
+
+export function sharedParticipants(host) {
+  return game.users.filter(user => !user.isGM && user.character?.type === "character"
+    && user.character.hasPlayerOwner && !isSharedBastionActor(user.character)
+    && canViewActorVentures(host, user, "LIMITED")).map(user => user.character);
 }
 
 export function getVentureSummaryWhisperUserIds(actor, results = []) {
@@ -668,38 +678,60 @@ export class SharedBastionConfigApplication extends HandlebarsApplicationMixin(A
   }
 }
 
+export function getPrimaryGmUser() {
+  return game.users.filter(u => u.active && u.isGM)
+    .sort((a, b) => a.id < b.id ? -1 : a.id > b.id ? 1 : 0)[0] ?? null;
+}
+
+// Track only grants actually made here. Never guess previous permissions in a legacy world.
 export async function syncSharedBastionActorOwnership() {
-  if (!game.user?.isGM) return;
-  const config = getSharedBastionConfig();
-  if (!config.enabled || !config.actorUuid || !config.syncActorOwnership) return;
-
-  const actor = await getSharedBastionActor();
-  if (!actor) {
-    ui.notifications?.warn?.("INDYVENTURES.SharedBastion.ActorMissing", { localize: true });
-    return;
-  }
-
-  const ownership = foundry.utils.deepClone(actor.ownership ?? {});
-  ownership.default = getVenturePermissionLevel(config.defaultPermission);
-
-  for (const user of game.users.filter(entry => !entry.isGM)) {
-    if (Object.prototype.hasOwnProperty.call(config.users, user.id)) {
-      ownership[user.id] = getVenturePermissionLevel(config.users[user.id]);
-    } else {
-      delete ownership[user.id];
+  if (!game.user?.isGM || getPrimaryGmUser()?.id !== game.user.id) return;
+  return withFacilityVentureLock("ownership", async () => {
+    const config = getSharedBastionConfig();
+    const target = config.enabled && config.syncActorOwnership ? await getSharedBastionActor() : null;
+    for (const actor of game.actors) {
+      const previousSheet = actor.getFlag(MODULE_ID, "previousSheet");
+      if (previousSheet && !isSharedBastionActor(actor)) {
+        if (actor.getFlag("core", "sheetClass") === SHARED_BASTION_SHEET_CLASS_ID) {
+          if (previousSheet.id) await actor.setFlag("core", "sheetClass", previousSheet.id);
+          else await actor.unsetFlag("core", "sheetClass");
+        }
+        await actor.unsetFlag(MODULE_ID, "previousSheet");
+      }
+      const prior = Object.fromEntries(actor.getFlag(MODULE_ID, "ownershipEntries") ?? []);
+      const selected = actor === target;
+      if (!selected && !Object.keys(prior).length) continue;
+      const desired = selected ? { default: getVenturePermissionLevel(config.defaultPermission) } : {};
+      if (selected) {
+        for (const user of game.users.filter(u => !u.isGM)) {
+          desired[user.id] = getVenturePermissionLevel(config.users[user.id] ?? config.defaultPermission);
+        }
+      }
+      const grants = {};
+      const changes = {};
+      for (const id of new Set([...Object.keys(prior), ...Object.keys(desired)])) {
+        const current = actor.ownership[id] ?? null;
+        const old = prior[id];
+        if (old && current !== old.granted) {
+          // Keep the marker while selected so a later ready hook also respects a manual change.
+          if (selected) grants[id] = old;
+          continue;
+        }
+        const before = old ? old.before : current;
+        const next = desired[id] ?? before;
+        if (current !== next) {
+          if (next === null) changes["ownership.-=" + id] = null;
+          else changes["ownership." + id] = next;
+        }
+        if (next !== before) grants[id] = { before, granted: next };
+      }
+      if (JSON.stringify(prior) !== JSON.stringify(grants)) {
+        // Arrays replace the complete record rather than recursively merging removed user keys.
+        changes["flags.indy-ventures.ownershipEntries"] = Object.entries(grants);
+      }
+      if (Object.keys(changes).length) await actor.update(changes, { render: false });
     }
-  }
-
-  const before = JSON.stringify(actor.ownership ?? {});
-  const after = JSON.stringify(ownership);
-  if (before === after) return;
-
-  moduleLog("Synchronizing shared bastion actor ownership", {
-    actor: actor.name,
-    actorUuid: actor.uuid,
-    ownership
   });
-  await actor.update({ ownership }, { render: false });
 }
 
 function getBastionSlotLimit(type, level) {
@@ -1079,14 +1111,17 @@ async function ensureSharedBastionActorSheet(actor = null) {
   if (!sharedActor || !isSharedBastionActor(sharedActor)) return;
 
   const current = sharedActor.getFlag("core", "sheetClass") ?? "";
-  if (current === SHARED_BASTION_SHEET_CLASS_ID) return;
+  if (current === SHARED_BASTION_SHEET_CLASS_ID || sharedActor.getFlag(MODULE_ID, "previousSheet")) return;
 
   moduleLog("Assigning shared bastion actor sheet", {
     actor: sharedActor.name,
     actorUuid: sharedActor.uuid,
     sheetClass: SHARED_BASTION_SHEET_CLASS_ID
   });
-  await sharedActor.setFlag("core", "sheetClass", SHARED_BASTION_SHEET_CLASS_ID);
+  await sharedActor.update({
+    "flags.indy-ventures.previousSheet": { id: current },
+    "flags.core.sheetClass": SHARED_BASTION_SHEET_CLASS_ID
+  });
 }
 
 function getBastionMinimumLevel() {
@@ -1135,7 +1170,11 @@ function bindSharedBastionLevelEvents(sheet, root) {
     const target = event.target?.closest?.("[data-action='findItem'][data-item-type='facility']");
     if (!target) return;
     const restore = applyTemporarySharedBastionLevel(actor);
-    if (restore) window.setTimeout(restore, 0);
+    facilitySearchHost = actor;
+    window.setTimeout(() => {
+      facilitySearchHost = null;
+      restore?.();
+    }, 0);
   }, { capture: true });
 }
 
@@ -1549,27 +1588,55 @@ export async function openSharedBastionSheet() {
 
 function patchDndBastionAdvance() {
   const bastion = game.dnd5e?.bastion;
-  if (!bastion?.advanceAllBastions || dndBastionAdvancePatched) return;
-  dndBastionAdvancePatched = true;
-  const original = bastion.advanceAllBastions.bind(bastion);
+  if (!bastion?.advanceAllBastions || !bastion.advanceAllFacilities || patchedBastions.has(bastion)) return;
+  patchedBastions.add(bastion);
+  const advanceAll = bastion.advanceAllBastions.bind(bastion);
+  const advanceOne = bastion.advanceAllFacilities.bind(bastion);
+  let batchId;
 
-  bastion.advanceAllBastions = async function(...args) {
-    const config = getSharedBastionConfig();
-    if (!config.enabled || !config.limitGlobalAdvance) return original(...args);
-
-    const actor = await getSharedBastionActor();
-    if (!actor) {
-      ui.notifications.warn("INDYVENTURES.SharedBastion.ActorMissing", { localize: true });
-      return original(...args);
-    }
-
-    const { duration = 7 } = game.settings.get("dnd5e", "bastionConfiguration") ?? {};
-    moduleLog("Advancing configured shared bastion instead of all character bastions", {
-      actor: actor.name,
-      actorUuid: actor.uuid,
-      duration
+  // 6.x calendar completion and true turns otherwise produce indistinguishable messages.
+  // Stamp on the creating client before dispatch so the processing GM sees the same context.
+  bastion.advanceAllFacilities = function(actor, options = {}, ...rest) {
+    const batch = batchId;
+    return withFacilityVentureLock("native:" + actor.uuid, async () => {
+      const hook = Hooks.on("preCreateChatMessage", message => {
+        const typed = message.type === "bastionTurn";
+        if (!typed && !message.getFlag?.("dnd5e", "bastion")) return;
+        if (message.speaker?.actor !== actor.id) return;
+        message.updateSource({
+          "flags.indy-ventures.calendarOnly": options.turn === false,
+          "flags.indy-ventures.batchId": batch ?? foundry.utils.randomID()
+        });
+      });
+      try {
+        return await advanceOne(actor, options, ...rest);
+      } finally {
+        Hooks.off("preCreateChatMessage", hook);
+      }
     });
-    return bastion.advanceAllFacilities(actor, { duration });
+  };
+
+  bastion.advanceAllBastions = function(...args) {
+    return withFacilityVentureLock("native-batch", async () => {
+      const config = getSharedBastionConfig();
+      batchId = foundry.utils.randomID();
+      try {
+        if (!config.enabled || !config.limitGlobalAdvance) return await advanceAll(...args);
+        const actor = await getSharedBastionActor();
+        if (!actor || actor.type !== "character") {
+          ui.notifications.warn("INDYVENTURES.SharedBastion.ActorMissing", { localize: true });
+          return;
+        }
+        const { duration = 7 } = game.settings.get("dnd5e", "bastionConfiguration") ?? {};
+        const result = await bastion.advanceAllFacilities(actor, { duration });
+        const supported = game.settings.settings?.has("dnd5e.bastionTurns") ?? true;
+        const history = supported && game.settings.get("dnd5e", "bastionTurns");
+        if (Array.isArray(history)) await game.settings.set("dnd5e", "bastionTurns", [...history, game.time.worldTime]);
+        return result;
+      } finally {
+        batchId = undefined;
+      }
+    });
   };
 }
 
@@ -1589,8 +1656,8 @@ function patchDndFacilityBrowserLevel() {
 
   const original = browser.selectOne.bind(browser);
   browser.selectOne = async function(options = {}, ...args) {
-    if (isFacilityBrowserSelectOptions(options)) {
-      const actor = getSharedBastionActorSync();
+    if (facilitySearchHost && isFacilityBrowserSelectOptions(options)) {
+      const actor = facilitySearchHost;
       const level = getSharedBastionLevel(actor);
       const current = Number(options.filters?.locked?.additional?.level?.max ?? 0);
       if (actor && level > current) {

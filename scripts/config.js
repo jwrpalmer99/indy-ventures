@@ -208,7 +208,14 @@ export async function updateFacilityVenture(facility, config, state) {
     [FLAG_STATE]: safeState
   };
 
-  return facility.update(update);
+  const saved = await facility.update(update);
+  const actual = getFacilityState(facility);
+  if (getFacilityConfig(facility).enabled !== safeConfig.enabled
+    || Object.keys(getInitialState(safeConfig)).some(key => key !== "boonPurchases" && actual[key] !== safeState[key])
+    || JSON.stringify(actual.boonPurchases) !== JSON.stringify(safeState.boonPurchases)) {
+    throw new Error(facility.name + " venture changes were not saved.");
+  }
+  return saved;
 }
 
 export function prepareFacilitySheetContext(facility) {
@@ -222,11 +229,11 @@ export function prepareFacilitySheetContext(facility) {
     const rewardUuid = String(boon.rewardUuid ?? "").trim();
 
     let rewardName = String(boon.rewardLabel ?? boon.rewardUuid ?? "").trim();
-    let rewardImg = "";
+    let rewardImg = String(boon.rewardImg ?? "").trim();
     if (rewardUuid) {
       const doc = resolveRewardDocumentSync(rewardUuid);
       if (doc?.name) rewardName = doc.name;
-      if (doc?.img) rewardImg = doc.img;
+      if (!rewardImg && doc?.img) rewardImg = doc.img;
     }
     if (!rewardName) rewardName = "-";
 
@@ -301,5 +308,12 @@ export function sanitizeStatePatchForUpdate(facility, change) {
   if (Object.prototype.hasOwnProperty.call(patch, "boonPurchases")) {
     merged.boonPurchases = foundry.utils.deepClone(patch.boonPurchases ?? {});
   }
-  foundry.utils.setProperty(change, FLAG_STATE, sanitizeState(merged, nextConfig));
+  const sanitized = sanitizeState(merged, nextConfig);
+  // An empty object alone does not delete numeric keys in a recursive Foundry update.
+  for (const key of Object.keys(facility.getFlag(MODULE_ID, "state")?.boonPurchases ?? {})) {
+    if (/^\d+$/.test(key) && !Object.hasOwn(sanitized.boonPurchases, key)) {
+      sanitized.boonPurchases["-=" + key] = null;
+    }
+  }
+  foundry.utils.setProperty(change, FLAG_STATE, sanitized);
 }

@@ -195,8 +195,9 @@
     },
     "StandardBoons": {
       "Title": "Boons",
-      "TotalLimit": "Total facility boons per bastion turn",
-      "RoomLimit": "Facility boons per bastion turn",
+      "StartedThisTurn": "Facility boons started this turn: {started} / {limit}",
+      "TotalLimit": "Total facility boons per bastion turn (0 = unlimited)",
+      "RoomLimit": "Facility boons per bastion turn (0 = unlimited)",
       "ConfigureRoom": "Configure facility boons",
       "FormatHint": "One boon per line: Name | Bastion Turns | Cost GP | Reward GP | Description | Reward UUID | Required Hirelings | Rewards Available | Restrict to One Per Player",
       "Name": "Name",

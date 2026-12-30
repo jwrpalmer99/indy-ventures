@@ -4,6 +4,7 @@
     "description": "A module to run shaders in Foundry V13.",
     "main": "index.js",
     "scripts": {
+        "test": "node --test test/audit.test.mjs && node tools/check-standard-boons.cjs",
         "createSymlinks": "node ./tools/create-symlinks.mjs"
     },
     "keywords": [],

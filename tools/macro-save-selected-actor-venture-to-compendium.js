@@ -112,6 +112,15 @@ async function saveFacilityToPack({ pack, facility }) {
   data.sort = 0;
   data.ownership = { default: 0 };
 
+  // Store a reusable template. Missing state initializes from the configured profit die.
+  const flags = data.flags[MODULE_ID];
+  delete flags.state;
+  delete flags.permissions;
+  delete flags.pendingSettlement;
+  if (flags.standardBoons) {
+    Object.assign(flags.standardBoons, { turnId: "", startedThisTurn: 0, active: [] });
+  }
+
   const docs = await pack.getDocuments();
   const identifier = String(data.system?.identifier ?? "").trim();
   const sameIdentifier = identifier
@@ -121,6 +130,7 @@ async function saveFacilityToPack({ pack, facility }) {
 
   if (sameIdentifierSameName) {
     await pack.documentClass.updateDocuments([{ ...data, _id: sameIdentifierSameName.id }], {
+      recursive: false,
       pack: pack.collection
     });
     return { action: "updated" };
@@ -138,6 +148,7 @@ async function saveFacilityToPack({ pack, facility }) {
   const sameName = docs.find(doc => doc.name === data.name);
   if (sameName) {
     await pack.documentClass.updateDocuments([{ ...data, _id: sameName.id }], {
+      recursive: false,
       pack: pack.collection
     });
     return { action: "updated" };

@@ -447,7 +447,11 @@
   flex: 1 1 auto;
   min-width: 0;
   width: 100%;
+  height: auto;
+  min-height: 1.75rem;
   margin: 0;
+  padding: 0.2rem 0.35rem;
+  line-height: 1.15;
   white-space: normal;
   overflow-wrap: anywhere;
   word-break: break-word;
@@ -469,6 +473,16 @@
 
 .indy-ventures-card .indy-venture-boon .indy-venture-boon-label[data-tooltip] {
   cursor: help;
+}
+
+.indy-ventures-card .indy-boon-button-icon {
+  width: 1.65rem;
+  height: 1.65rem;
+  margin-right: 0.3rem;
+  vertical-align: middle;
+  object-fit: cover;
+  border: 0;
+  border-radius: 3px;
 }
 
 .indy-ventures-card .indy-venture-boon .indy-venture-boon-toggle {
@@ -1208,7 +1222,15 @@
   display: contents;
 }
 
+.indy-standard-boons-counter {
+  grid-column: 1 / -1;
+  font-weight: 700;
+}
+
 .indy-standard-boons-title {
+  display: flex;
+  justify-content: space-between;
+  gap: 0.5rem;
   font-weight: 700;
 }
 

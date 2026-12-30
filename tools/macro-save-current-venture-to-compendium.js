@@ -80,6 +80,15 @@ function getUniqueIdentifier(baseIdentifier, docs) {
   data.sort = 0;
   data.ownership = { default: 0 };
 
+  // Store a reusable template. Missing state initializes from the configured profit die.
+  const flags = data.flags[MODULE_ID];
+  delete flags.state;
+  delete flags.permissions;
+  delete flags.pendingSettlement;
+  if (flags.standardBoons) {
+    Object.assign(flags.standardBoons, { turnId: "", startedThisTurn: 0, active: [] });
+  }
+
   const docs = await pack.getDocuments();
   const identifier = String(data.system?.identifier ?? "").trim();
   const sameIdentifier = identifier
@@ -93,6 +102,7 @@ function getUniqueIdentifier(baseIdentifier, docs) {
 
     if (sameIdentifierSameName) {
       await pack.documentClass.updateDocuments([{ ...data, _id: sameIdentifierSameName.id }], {
+        recursive: false,
         pack: pack.collection
       });
       ui.notifications.info(`Updated compendium venture: ${source.name}`);
@@ -107,6 +117,7 @@ function getUniqueIdentifier(baseIdentifier, docs) {
       const sameName = docs.find(doc => doc.name === data.name);
       if (sameName) {
         await pack.documentClass.updateDocuments([{ ...data, _id: sameName.id }], {
+          recursive: false,
           pack: pack.collection
         });
         ui.notifications.info(`Updated compendium venture: ${source.name}`);

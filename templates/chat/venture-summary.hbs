@@ -116,6 +116,7 @@
                             data-facility-uuid="{{ ../facilityUuid }}"
                             data-boon-index="{{ index }}"
                             data-boon-key="{{ key }}">
+                      {{#if rewardImg}}<img class="indy-boon-button-icon" src="{{ rewardImg }}" alt="">{{/if}}
                       {{ name }} ({{ cost }} gp)
                     </button>
                   {{else}}
@@ -124,6 +125,7 @@
                            data-tooltip-class="indy-venture-boon-disabled-tooltip"
                            data-tooltip="{{ disabledReason }}"
                          {{/if}}>
+                      {{#if rewardImg}}<img class="indy-boon-button-icon" src="{{ rewardImg }}" alt="">{{/if}}
                       {{ name }} ({{ cost }} gp)
                     </div>
                   {{/if}}

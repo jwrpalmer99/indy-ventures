@@ -1,3 +1,4 @@
+import { serializeWrites, settle, assertAvailable, updateCurrency, sendActionRequest } from "./settlement.js";
 import { MODULE_ID, SETTINGS, TEMPLATE_PATHS } from "./constants.js";
 import {
   getFacilityConfig,
@@ -16,10 +17,11 @@ import {
 } from "./utils.js";
 import { moduleLog } from "./logger.js";
 import {
+  getPrimaryGmUser,
+  sharedParticipants,
   canManageFacilityVenture,
   canViewFacilityVenture,
-  isSharedBastionActor,
-  withFacilityVentureLock
+  isSharedBastionActor
 } from "./shared-bastion.js";
 
 const BASTION_DURATION_FLAG = `flags.${MODULE_ID}.bastionDuration`;
@@ -44,12 +46,6 @@ function resolveMessageHtmlRoot(html) {
 
 function emitSocket(payload) {
   game.socket?.emit(SOCKET_NAMESPACE, payload);
-}
-
-function getPrimaryGmUser() {
-  return game.users
-    .filter(user => user.active && user.isGM)
-    .sort((a, b) => a.id.localeCompare(b.id))[0] ?? null;
 }
 
 function isPrimaryGmUser(user = game.user) {
@@ -141,10 +137,6 @@ async function resolveDocument(uuid, fallbackCollection = null) {
   }
   const parts = value.split(".");
   return fallbackCollection?.get?.(parts[parts.length - 1]) ?? resolveDocumentSync(value);
-}
-
-async function withFacilityActionLock(facilityUuid, work) {
-  return withFacilityVentureLock(facilityUuid, work);
 }
 
 function parseModifierNumber(value, fallback = 0) {
@@ -239,7 +231,7 @@ function collectBastionCardModifiers(actor) {
   const rows = [];
   for (const facility of facilities) {
     const config = getFacilityConfig(facility);
-    if (!config.enabled) continue;
+    if (!config.enabled || !canViewFacilityVenture(facility)) continue;
     const sources = [
       { ownerType: "facility", effects: facility.effects ?? [] },
       { ownerType: "actor", effects: actor.effects ?? [] }
@@ -329,7 +321,7 @@ async function requestRollFromUser({
       resolve({ timedOut: true, total: null, userId: targetUser.id });
     }, timeoutMs);
 
-    pendingVentureRollRequests.set(requestId, { resolve, timeout });
+    pendingVentureRollRequests.set(requestId, { resolve, timeout, targetUserId: targetUser.id });
     emitSocket({
       type: "ventureRollPrompt",
       requestId,
@@ -370,7 +362,7 @@ async function requestUserRoll({ formula, actor, facilityName, rollLabel, target
       formula,
       rollLabel
     });
-    const total = Number(delegated?.total);
+    const total = delegated?.total == null ? NaN : Number(delegated.total);
     if (Number.isFinite(total)) return { total };
   }
 
@@ -410,17 +402,27 @@ async function requestUserRoll({ formula, actor, facilityName, rollLabel, target
 }
 
 async function rerenderSummaryMessage(message, actorUuid, results) {
-  const renderTemplate = getRenderTemplate();
-  const actor = (await fromUuid(actorUuid)) ?? { name: game.i18n.localize("Unknown") };
-  const content = await renderTemplate(TEMPLATE_PATHS.chatSummary, {
-    actor,
-    results,
-    moduleId: MODULE_ID
-  });
-  return message.update({
-    content,
-    [`flags.${MODULE_ID}.results`]: results
-  });
+  try {
+    const actor = await fromUuid(actorUuid);
+    if (!actor) return;
+    const update = {};
+    if (message.whisper?.length || isSharedBastionActor(actor)) {
+      const original = new Set(Array.from(message.whisper ?? [], user => user.id ?? user));
+      update.whisper = game.users.filter(user => user.isGM || (original.has(user.id) && results.every(row => {
+        const facility = actor.itemTypes.facility.find(f => f.uuid === row.facilityUuid);
+        return facility && canViewFacilityVenture(facility, user, "LIMITED");
+      }))).map(user => user.id);
+      if (!update.whisper.length) return;
+    }
+    update.content = await getRenderTemplate()(TEMPLATE_PATHS.chatSummary, {
+      actor, results, moduleId: MODULE_ID
+    });
+    update["flags.indy-ventures.results"] = results;
+    await message.update(update);
+  } catch (error) {
+    moduleLog("Could not refresh venture summary", { error });
+    ui.notifications?.warn?.("The card could not refresh. Check the facility before trying another purchase.");
+  }
 }
 
 function canManageVenture(facility, user = game.user) {
@@ -476,11 +478,15 @@ function applyVentureSummaryPermissions(message, htmlRoot) {
     visibleRows += 1;
     const canManage = canManageVenture(facility);
     if (row instanceof HTMLDetailsElement) row.open = canManage;
-    if (canManage) continue;
+    const config = getFacilityConfig(facility);
+    const state = getFacilityState(facility, config);
+    const current = currentSummary(message, facility, state);
+    const operating = config.enabled && !state.failed && !facility.system?.disabled;
     for (const button of row.querySelectorAll('button[data-action="claimTreasury"], button[data-action="purchaseBoon"]')) {
+      if (canManage && current && (operating || button.dataset.action === "claimTreasury")) continue;
       button.disabled = true;
       button.classList.add("indy-venture-readonly-action");
-      button.dataset.tooltip = readOnlyTooltip;
+      button.dataset.tooltip = canManage ? game.i18n.localize("INDYVENTURES.Errors.StaleVentureSummary") : readOnlyTooltip;
     }
   }
 
@@ -571,6 +577,7 @@ function buildGroupPurchaseCountMap(boons = [], state = {}) {
 }
 
 function buildSummaryBoons(config, state, turnNet) {
+  if (!config.enabled || state.failed) return [];
   const boons = parseBoonsFromConfig(config);
   const groupLimitMap = buildGroupLimitMap(boons);
   const groupPurchaseCountMap = buildGroupPurchaseCountMap(boons, state);
@@ -584,34 +591,11 @@ function buildSummaryBoons(config, state, turnNet) {
   ));
 }
 
-function extractPurchaseMapFromSummary(state, boons, summaryBoons = []) {
-  const extracted = {};
-  if (Array.isArray(summaryBoons) && summaryBoons.length) {
-    const byKey = new Map();
-    for (const entry of summaryBoons) {
-      const key = String(entry?.key ?? "").trim();
-      if (!key) continue;
-      byKey.set(key, Math.max(Number(entry?.purchasedThisTurn ?? 0) || 0, 0));
-    }
-    for (let index = 0; index < boons.length; index += 1) {
-      const boon = boons[index];
-      const boonKey = buildBoonKey(boon);
-      const byKeyCount = byKey.get(boonKey);
-      const byIndexCount = Math.max(Number(summaryBoons[index]?.purchasedThisTurn ?? 0) || 0, 0);
-      const count = Math.max(byKeyCount ?? 0, byIndexCount);
-      if (count > 0) extracted[String(index)] = count;
-    }
-    return extracted;
-  }
-
-  // Fallback when summary rows are unavailable.
-  for (let index = 0; index < boons.length; index += 1) {
-    const boon = boons[index];
-    const boonKey = buildBoonKey(boon);
-    const count = getBoonPurchasesThisTurn(state, index, boonKey);
-    if (count > 0) extracted[String(index)] = count;
-  }
-  return extracted;
+function currentSummary(message, facility, state) {
+  if (!state.turnId || message.getFlag(MODULE_ID, "type") !== "ventureSummary"
+    || message.getFlag(MODULE_ID, "sourceMessageUuid") !== state.turnId
+    || message.getFlag(MODULE_ID, "actorUuid") !== facility.actor?.uuid) return false;
+  return message.getFlag(MODULE_ID, "results")?.some(row => row.facilityUuid === facility.uuid);
 }
 
 function resolveBoonByIndexOrKey(boons, requestedIndex, requestedKey = "") {
@@ -731,7 +715,7 @@ async function prepareItemRewardData(itemData, facility, actor, boon, rewardDoc,
   applyBoonRewardIdentity(itemData, boon, rewardDoc);
   for (const effectData of Array.isArray(itemData.effects) ? itemData.effects : []) {
     const duration = await prepareBastionDurationRewardData(effectData, facility, actor, requestingUser, options);
-    if (duration?.remainingTurns !== null) foundry.utils.setProperty(itemData, BASTION_DURATION_FLAG, duration);
+    if (duration && duration.remainingTurns !== null) foundry.utils.setProperty(itemData, BASTION_DURATION_FLAG, duration);
   }
   return itemData;
 }
@@ -1009,9 +993,33 @@ export async function grantBoonReward(actor, facility, boon, requestingUser = ga
     }));
   }
 
+  if ((rewardDoc.documentName === "ActiveEffect") && (boon.scope === "party")) {
+    const party = isSharedBastionActor(facility.actor)
+      ? Array.from(new Set(sharedParticipants(facility.actor)))
+      : game.actors.filter(candidate =>
+      candidate.type === "character"
+      && candidate.hasPlayerOwner
+      && !isSharedBastionActor(candidate)
+    );
+    if (!party.length) {
+      throw new Error("No player-owned character actors are available for this party boon.");
+    }
+    for (const targetActor of party) {
+      await grantBoonReward(targetActor, facility, { ...boon, scope: "single" }, requestingUser, options);
+    }
+    moduleLog("Boon reward granted: party active effect", {
+      facility: facility.name,
+      rewardUuid: boon.rewardUuid,
+      reward: rewardDoc.name,
+      targets: party.map(target => ({ name: target.name, uuid: target.uuid }))
+    });
+    return `${rewardDoc.name} (${party.length} characters)`;
+  }
+
   if (rewardDoc.documentName === "Item") {
     const itemData = await prepareItemRewardData(cloneDocumentSource(rewardDoc), facility, actor, boon, rewardDoc, requestingUser, options);
-    await actor.createEmbeddedDocuments("Item", [itemData]);
+    const created = await actor.createEmbeddedDocuments("Item", [itemData]);
+    if (!created?.[0]) throw new Error("Could not grant the item reward to " + actor.name + ".");
     moduleLog("Boon reward granted: item", {
       actor: actor.name,
       facility: facility.name,
@@ -1036,7 +1044,8 @@ export async function grantBoonReward(actor, facility, boon, requestingUser = ga
       const [primary, ...duplicates] = existing;
       effectData._id = primary.id;
       const updated = await targetDocument.updateEmbeddedDocuments("ActiveEffect", [effectData]);
-      createdEffect = updated?.[0] ?? targetDocument.effects?.get?.(primary.id) ?? primary;
+      createdEffect = updated?.[0];
+      if (!createdEffect) throw new Error("Could not update the reward on " + targetDocument.name + ".");
       if (duplicates.length && targetDocument.deleteEmbeddedDocuments) {
         const duplicateIds = duplicates.map(effect => effect.id).filter(Boolean);
         if (duplicateIds.length) {
@@ -1058,6 +1067,7 @@ export async function grantBoonReward(actor, facility, boon, requestingUser = ga
       }
       const created = await targetDocument.createEmbeddedDocuments("ActiveEffect", [effectData]);
       createdEffect = created?.[0];
+      if (!createdEffect) throw new Error("Could not grant the effect reward to " + targetDocument.name + ".");
     }
 
     moduleLog("Boon reward granted: active effect", {
@@ -1130,7 +1140,7 @@ async function promptClaimAmount(maxAmount, ventureName) {
 }
 
 function shouldDelegateSharedVentureAction(facility) {
-  if (!isSharedBastionActor(facility?.actor)) return false;
+  if (!facility?.actor) return false;
   const primaryGm = getPrimaryGmUser();
   if (!primaryGm) return !game.user?.isGM;
   return primaryGm.id !== game.user.id;
@@ -1156,18 +1166,20 @@ async function requestSharedVentureAction({
     }, getActionTimeoutMs());
 
     pendingVentureActionRequests.set(requestId, { resolve, timeout });
-    emitSocket({
+    sendActionRequest({
       type: "ventureActionRequest",
       requestId,
       gmUserId: primaryGm.id,
-      userId: game.user.id,
       action,
       messageUuid: message.uuid,
       messageId: message.id,
       facilityUuid,
       buttonData,
       amount
-    });
+    }).catch(() => onVentureActionResponse({
+      requestId, targetUserId: game.user.id, ok: false, level: "warn",
+      message: game.i18n.localize("INDYVENTURES.SharedBastion.ActionFailed")
+    }));
   });
 
   if (response?.timedOut) {
@@ -1192,7 +1204,7 @@ async function executePurchaseBoon({
   const facilityUuid = String(buttonData?.facilityUuid ?? "").trim();
   if (!facilityUuid) return errorResult(formatMessage("INDYVENTURES.SharedBastion.ActionFailed"), notify);
 
-  return withFacilityActionLock(facilityUuid, async () => {
+  return serializeWrites(async () => {
     const facility = await fromUuid(facilityUuid);
     if (!facility || facility.documentName !== "Item") {
       return errorResult(formatMessage("INDYVENTURES.SharedBastion.ActionFailed"), notify);
@@ -1237,26 +1249,12 @@ async function executePurchaseBoon({
     const actorUuid = message.getFlag(MODULE_ID, "actorUuid");
     const results = foundry.utils.deepClone(message.getFlag(MODULE_ID, "results")) ?? [];
     const summary = results.find(r => r.facilityUuid === facility.uuid);
-    const turnNet = Number(summary?.net ?? state.lastTurnNet ?? 0) || 0;
-
-    const turnId = message.getFlag(MODULE_ID, "sourceMessageUuid") ?? "";
-    if (!state.turnId && turnId) {
-      state.turnId = turnId;
-      state.boonPurchasesTurnId = turnId;
-      state.boonPurchases = {};
-    } else if (turnId && state.turnId && (state.turnId !== turnId)) {
+    if (!currentSummary(message, facility, state) || !config.enabled || state.failed || facility.system?.disabled) {
       return warnResult("INDYVENTURES.Errors.StaleVentureSummary", {}, notify);
-    } else if (state.turnId && (state.boonPurchasesTurnId !== state.turnId)) {
-      state.boonPurchasesTurnId = state.turnId;
-      state.boonPurchases = {};
     }
-    const normalizedPurchases = extractPurchaseMapFromSummary(state, boons, summary?.boons ?? []);
-    const purchasesChanged = JSON.stringify(state.boonPurchases ?? {}) !== JSON.stringify(normalizedPurchases);
-    state.boonPurchases = normalizedPurchases;
-    state.boonPurchasesTurnId = state.turnId || turnId || state.boonPurchasesTurnId || "";
-    if (purchasesChanged) {
-      await updateFacilityVenture(facility, config, state);
-    }
+    assertAvailable(facility);
+    const turnNet = state.lastTurnNet;
+    const turnId = state.turnId;
     const groupPurchaseCountMap = buildGroupPurchaseCountMap(boons, state);
     const effectivePurchaseState = withBoonAvailability(
       boon,
@@ -1321,35 +1319,21 @@ async function executePurchaseBoon({
       [String(boonIndex)]: previousPurchaseCount + 1
     };
     state.boonPurchasesTurnId = state.turnId || turnId || state.boonPurchasesTurnId || "";
-    await updateFacilityVenture(facility, config, state);
-    moduleLog("Boon purchase: funds reserved", {
-      actor: actor.name,
-      facility: facility.name,
-      boon: boon.name,
-      cost: boon.cost,
-      treasuryBefore: previousTreasury,
-      treasuryAfter: state.treasury,
-      purchasedThisTurnBefore: previousPurchaseCount,
-      purchasedThisTurnAfter: getBoonPurchasesThisTurn(state, boonIndex, boonKey),
-      rewardUuid: boon.rewardUuid || null,
-      requestingUser: requestingUser?.name ?? null
-    });
-
     let rewardName = null;
     if (boon.rewardUuid) {
-      try {
-        rewardName = await grantBoonReward(actor, facility, boon, requestingUser);
-      } catch (error) {
-        state.treasury = previousTreasury;
-        if (previousPurchaseCount > 0) {
-          state.boonPurchases[String(boonIndex)] = previousPurchaseCount;
-        } else {
-          delete state.boonPurchases[String(boonIndex)];
-        }
-        await updateFacilityVenture(facility, config, state);
-        return errorResult(error.message, notify);
+      const reward = await fromUuid(boon.rewardUuid);
+      if (!["Item", "ActiveEffect"].includes(reward?.documentName)) {
+        return errorResult(formatMessage("INDYVENTURES.Errors.BoonRewardMissing", { reward: boon.rewardUuid }), notify);
       }
-    }
+      await settle(facility, {
+        action: "purchase", player: requestingUser.id, turnId, name: boon.name,
+        gp: boon.cost, previousTreasury, reward: boon.rewardUuid, scope: boon.scope
+      }, async stage => {
+        await updateFacilityVenture(facility, config, state);
+        await stage("grant reward");
+        rewardName = await grantBoonReward(actor, facility, boon, requestingUser);
+      });
+    } else await updateFacilityVenture(facility, config, state);
 
     if (summary) {
       summary.treasury = state.treasury;
@@ -1380,7 +1364,7 @@ async function executeClaimTreasury({
   const resolvedFacilityUuid = String(facilityUuid ?? "").trim();
   if (!resolvedFacilityUuid) return errorResult(formatMessage("INDYVENTURES.SharedBastion.ActionFailed"), notify);
 
-  return withFacilityActionLock(resolvedFacilityUuid, async () => {
+  return serializeWrites(async () => {
     const facility = await fromUuid(resolvedFacilityUuid);
     if (!facility || facility.documentName !== "Item") {
       return errorResult(formatMessage("INDYVENTURES.SharedBastion.ActionFailed"), notify);
@@ -1392,6 +1376,10 @@ async function executeClaimTreasury({
 
     const config = getFacilityConfig(facility);
     const state = getFacilityState(facility, config);
+    if (!currentSummary(message, facility, state)) {
+      return warnResult("INDYVENTURES.Errors.StaleVentureSummary", {}, notify);
+    }
+    assertAvailable(facility);
     if (!state.treasury) {
       return warnResult("INDYVENTURES.Errors.NoTreasury", {}, notify);
     }
@@ -1403,8 +1391,13 @@ async function executeClaimTreasury({
     }
 
     state.treasury = maxClaim - claimAmount;
-    await updateFacilityVenture(facility, config, state);
-    await actor.update({ "system.currency.gp": getActorGp(actor) + claimAmount });
+    await settle(facility, {
+      action: "withdraw", recipient: actor.uuid, gp: claimAmount, previousTreasury: maxClaim
+    }, async stage => {
+      await updateCurrency(actor, { "system.currency.gp": getActorGp(actor) + claimAmount });
+      await stage("record withdrawal");
+      await updateFacilityVenture(facility, config, state);
+    });
 
     const actorUuid = message.getFlag(MODULE_ID, "actorUuid");
     const results = foundry.utils.deepClone(message.getFlag(MODULE_ID, "results")) ?? [];
@@ -1501,7 +1494,7 @@ function onToggleBoonDetails(button) {
   button.dataset.tooltip = tooltip;
 }
 
-async function onVentureActionRequest(payload) {
+export async function onVentureActionRequest(payload) {
   if (!game.user?.isGM) return;
   if (payload.gmUserId !== game.user.id) return;
   if (!isPrimaryGmUser()) return;
@@ -1511,7 +1504,7 @@ async function onVentureActionRequest(payload) {
   try {
     const message = await resolveDocument(payload.messageUuid || payload.messageId, game.messages);
     const facility = await resolveDocument(payload.facilityUuid);
-    if (!requestUser || !message || !facility || (facility.documentName !== "Item")) {
+    if (!requestUser?.active || !message || !facility?.actor || facility.type !== "facility") {
       result = errorResult(formatMessage("INDYVENTURES.SharedBastion.ActionFailed"), false);
     } else if (!canManageVenture(facility, requestUser)) {
       result = warnResult("INDYVENTURES.SharedBastion.NoManagePermission", {}, false);
@@ -1584,7 +1577,7 @@ async function onVentureRollPrompt(payload) {
       rollLabel: payload.rollLabel,
       targetUser: game.user
     });
-    const parsed = Number(roll?.total);
+    const parsed = roll?.total == null ? NaN : Number(roll.total);
     total = Number.isFinite(parsed) ? parsed : null;
   } catch (error) {
     moduleLog("Shared venture roll prompt failed", {
@@ -1605,7 +1598,7 @@ async function onVentureRollPrompt(payload) {
 
 function onVentureRollResponse(payload) {
   const pending = pendingVentureRollRequests.get(payload.requestId);
-  if (!pending) return;
+  if (!pending || pending.targetUserId !== payload.userId) return;
   clearTimeout(pending.timeout);
   pending.resolve({
     total: payload.total,
@@ -1620,8 +1613,7 @@ function registerVentureActionSocket() {
   ventureActionSocketRegistered = true;
   game.socket.on(SOCKET_NAMESPACE, async payload => {
     if (!payload || (typeof payload !== "object")) return;
-    if (payload.type === "ventureActionRequest") await onVentureActionRequest(payload);
-    else if (payload.type === "ventureActionResponse") onVentureActionResponse(payload);
+    if (payload.type === "ventureActionResponse") onVentureActionResponse(payload);
     else if (payload.type === "ventureRollPrompt") await onVentureRollPrompt(payload);
     else if (payload.type === "ventureRollResponse") onVentureRollResponse(payload);
   });

@@ -1,3 +1,4 @@
+import { acknowledgeSettlement, pendingSettlement } from "./settlement.js";
 import { DICE_STEPS, MODULE_ID, SETTINGS, TEMPLATE_PATHS } from "./constants.js";
 import {
   prepareFacilitySheetContext,
@@ -572,8 +573,11 @@ function buildBoonLine(row) {
   const group = String(row.group ?? "").trim();
   const groupLimit = normalizeGroupLimitText(row.groupLimit);
 
-  const parts = [name, String(cost), description];
+  // Keep descriptions distinct from trailing numbers and purchase-window keywords.
+  const parts = [name, String(cost), "text=" + encodeURIComponent(description)];
   if (reward) parts.push(reward);
+  if (row.scope === "party") parts.push("scope=party");
+  if (row.rewardImg) parts.push("img=" + row.rewardImg);
   if (limit) parts.push(limit);
   if (purchaseWhen !== "default") parts.push(purchaseWhen);
   if (group) parts.push(`group=${group}`);
@@ -585,6 +589,8 @@ function serializeBoonRows(root) {
   const rows = Array.from(root.querySelectorAll(".indy-boon-row"));
   const lines = rows
     .map(row => buildBoonLine({
+      scope: row.dataset.scope,
+      rewardImg: row.dataset.rewardImg,
       name: row.querySelector(".boon-name")?.value,
       cost: row.querySelector(".boon-cost")?.value,
       description: row.querySelector(".boon-description")?.value,
@@ -601,6 +607,8 @@ function serializeBoonRows(root) {
 function createBoonRowElement(doc, values = {}) {
   const row = doc.createElement("div");
   row.classList.add("indy-boon-row");
+  row.dataset.scope = values.scope ?? "single";
+  row.dataset.rewardImg = values.rewardImg ?? "";
   row.dataset.boonId = String(values.rowId ?? foundry.utils.randomID());
 
   const makeInput = ({ cls, type = "text", placeholder, value = "", min = null, step = null }) => {
@@ -1235,6 +1243,8 @@ async function openBoonEditor(textarea, facility = null) {
       name: boon.name ?? "",
       cost: boon.cost ?? 0,
       description: boon.description ?? "",
+      scope: boon.scope,
+      rewardImg: boon.rewardImg,
       reward,
       perTurnLimitDisplay: limitValue === null ? "unlimited" : ((limitValue ?? 1) === 1 ? "" : String(limitValue)),
       purchaseWhen: normalizePurchaseWhenText(boon.purchaseWhen),
@@ -1354,7 +1364,8 @@ function getNextFacilityBucket(item, change = {}) {
     : isIndyVentureFacility(item);
 
   if ((type !== "special") || free) return null;
-  return venture ? "venture" : "normal";
+  const failed = getChangedOrCurrent(item, change, `flags.${MODULE_ID}.state.failed`);
+  return venture || failed ? "venture" : "normal";
 }
 
 function getFacilityDataBucket(data) {
@@ -1794,6 +1805,7 @@ export function registerModuleApi() {
   const module = game.modules.get(MODULE_ID);
   if (!module) return;
   module.api = {
+    pendingSettlement, acknowledgeSettlement,
     getFacilityConfig: facility => facility.getFlag(MODULE_ID, "config"),
     getFacilityState: facility => facility.getFlag(MODULE_ID, "state"),
     resetFacilityState: async facility => {

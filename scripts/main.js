@@ -1,11 +1,12 @@
-import { registerChatHooks } from "./chat.js";
+import { MODULE_ID } from "./constants.js";
+import { onVentureActionRequest, registerChatHooks } from "./chat.js";
 import { registerDaeIntegration } from "./dae.js";
 import { processActorVenturesFromBastionMessage, registerCoveragePromptSocket } from "./engine.js";
 import { moduleWarn } from "./logger.js";
 import { registerSettings } from "./settings.js";
 import { registerFacilitySheetHooks, registerModuleApi, registerModuleTemplates } from "./sheet.js";
 import { initializeSharedBastion, registerSharedBastionHooks } from "./shared-bastion.js";
-import { registerStandardBoonHooks } from "./standard-boons.js";
+import { onStandardBoonActionRequest, registerStandardBoonHooks } from "./standard-boons.js";
 
 Hooks.once("init", async () => {
   registerSettings();
@@ -26,9 +27,30 @@ Hooks.once("ready", async () => {
   registerCoveragePromptSocket();
   await initializeSharedBastion();
   registerModuleApi();
+  game.modules.get(MODULE_ID).api.retryTurn = async message => {
+    if (!game.user.isGM || !message?.getFlag(MODULE_ID, "incomplete")) return;
+    const actor = message.getAssociatedActor?.() ?? game.actors.get(message.speaker?.actor);
+    if (actor?.getFlag(MODULE_ID, "standardBoons")?.turnId !== message.uuid) {
+      throw new Error("Only the current bastion turn can be retried.");
+    }
+    return processActorVenturesFromBastionMessage(message);
+  };
 });
 
-Hooks.on("createChatMessage", async message => {
+Hooks.on("createChatMessage", async (message, options, userId) => {
   if (game.system.id !== "dnd5e") return;
+  const request = message.getFlag(MODULE_ID, "actionRequest");
+  if (request) {
+    if (!game.user.isGM || request.gmUserId !== game.user.id || !request.requestId
+      || !userId || message.author?.id !== userId || !message.whisper?.some(user => (user.id ?? user) === game.user.id)) return;
+    const payload = { ...request, userId };
+    try {
+      if (request.type === "ventureActionRequest") await onVentureActionRequest(payload);
+      else if (request.type === "standardBoonActionRequest") await onStandardBoonActionRequest(payload);
+    } finally {
+      await message.delete({ render: false });
+    }
+    return;
+  }
   await processActorVenturesFromBastionMessage(message);
 });
