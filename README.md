@@ -2,7 +2,9 @@
 
 Indy Ventures adds business-style ventures to D&D5e bastions in Foundry VTT. A bastion can run an apothecary, tavern, cult, workshop, or other venture, earn or lose gold each bastion turn, and spend venture treasury on configurable rewards.
 
-The module works inside the existing D&D5e bastion experience. You still build and manage bastion facilities on character sheets; Indy Ventures adds automation, rewards, and optional shared-bastion support.
+Build and manage facilities on D&D5e character sheets. You can run personal bastions, shared bastions, or both in the same world.
+
+[Set up shared bastions with screenshots](docs/screenshots/shared-bastions/README.md) · [Advance a turn](#advancing-a-bastion-turn) · [Upgrade from one shared bastion](#migration-and-recovery)
 
 <img width="1486" height="695" alt="venture_image" src="https://github.com/user-attachments/assets/3b92fa94-5793-448f-a28a-7ffa9259cf53" />
 
@@ -33,7 +35,7 @@ The module works inside the existing D&D5e bastion experience. You still build a
 5. Check **Enable Venture**.
 6. Set the venture name, profit die, loss die, GP per point, and growth options.
 7. Click **Open Boon Editor** to add rewards players can buy with venture treasury.
-8. Advance a bastion turn as normal.
+8. [Advance a bastion turn](#advancing-a-bastion-turn) when the party is ready.
 
 The module includes example venture facilities in **Compendium Packs -> Indy Ventures -> Venture Facilities**. You can drag these into a bastion and adjust them for your campaign.
 
@@ -91,14 +93,33 @@ Set a facility or bastion start limit to \`0\` for unlimited starts. Cancelling 
 
 ## Shared Bastions
 
-Open **Configure Settings → Module Settings → Indy Ventures → Shared Bastions**. Use the active GM for changes. The **Manage bastion** button on a shared sheet in edit mode opens the same editor. Reopen a stale form before submitting a change.
+The active GM can open **Configure Settings → Module Settings → Indy Ventures → Shared Bastions**. On a shared sheet in edit mode, **Manage bastion** opens the same editor. If you already use a shared bastion, [review the migration steps](#migration-and-recovery) before registering anything.
+
+![Shared Bastions manager with separate rosters for the level 9 Sharn Workshop and level 6 Wroat Inn](docs/screenshots/shared-bastions/03-overview.jpg)
 
 ### Two towns and an apartment
 
-1. Create two dedicated world character actors, one for a Sharn workshop and one for a Wroat inn. Register each host separately. Choose **Manage**, enter a location and save. A host cannot also be a member.
-2. Enrol two adventurers at Sharn and two at Wroat. Save each enrolment. Leave a fifth adventurer with their personal apartment. Identical names are fine. The IDs beside the names identify the actual characters.
-3. On a standard or Tidy sheet, a member's **Bastion** tab opens their shared site. Their personal orders, spending and progress pause. A character can belong to one site at a time. Other characters keep their personal tab.
-4. **Advance all** advances both towns and the eligible personal apartment. **Choose bastions** can advance just Wroat. Cancel or clear the checklist to skip the turn. In **Turn and slot defaults**, enable the checklist for every turn or limit the default selection to shared sites. Empty sites pause unless explicitly selected. Missing actors require GM repair. Restore the original actor and ID before editing the roster.
+1. Create a dedicated character actor for each site. Register **Sharn Workshop** and **Wroat Inn** separately. A host holds the site's facilities and funds and cannot also be a member.
+2. Open **Manage** and enrol Mira and Bren at Sharn, then Kara and Oren at Wroat. Click **Save bastion** after each enrolment. Leave Tess with her personal apartment.
+3. On a standard or Tidy sheet, a member's **Bastion** tab opens their shared site. A character can belong to one site at a time. Their personal orders, spending and progress pause until they leave. Tess still sees her apartment.
+
+[See the illustrated GM and player guide](docs/screenshots/shared-bastions/README.md) for enrolment, observer access, transfers and facility limits.
+
+### Advancing a bastion turn
+
+Use **one** of these controls per turn. With the default settings, Sharn, Wroat and Tess's apartment each advance once. The four members' personal bastions stay paused.
+
+| GM control | What happens |
+| --- | --- |
+| D&D5e **Advance Bastion Turn** | Foundry asks for confirmation. Confirming runs the default selection unless you enabled **Choose bastions every turn**. |
+| Shared Bastions → **Advance all** | Review the list of eligible sites and click **Advance**. If you enabled the checklist for every turn, it opens instead. |
+| Shared Bastions → **Choose bastions** | Pick sites for this turn only and click **Advance selected**. Closing the checklist or submitting an empty selection skips the turn. |
+
+![Only Wroat Inn is checked, leaving Sharn and the personal bastions unchanged](docs/screenshots/shared-bastions/06-choose-bastions.jpg)
+
+Under **Turn and slot defaults**, **Choose bastions every turn** opens the checklist after Foundry's confirmation. **Advance shared bastions only by default** excludes personal sites from the default selection. You can still tick them manually. Migration preserves the old shared-only setting.
+
+By default, empty shared sites pause. You can select them explicitly. If an actor is missing, restore the original actor with its ID before editing the roster. With D&D5e calendar tracking enabled, the button reads **Maintain Bastion** and the calendar handles elapsed days.
 
 ### Access and level
 
@@ -118,7 +139,7 @@ Leaving resumes personal progress without catch-up. A transfer goes directly to 
 
 Back up your world first. If sharing was enabled, the active GM reviews the old host, owners and prior claims before migration. Correct proposed assignments or choose to skip enrolment. Map every historical claimant to a character. Each paid claim consumes stock, even when two map to one character. Leave an unknown starter blank to keep the order as site work. Cancelling before migration keeps the old configuration. The manager can reopen the review.
 
-The module retains the legacy setting and an original snapshot of the configuration and affected orders in the hidden world setting \`indy-ventures.bastionBackup\`. This snapshot is for comparison during repair. Restore a full world backup for a full rollback. During an interrupted migration the affected sites pause. Resume the same migration with the same assignments. If all changes were saved and only the completion record was interrupted, the active GM can finish it without converting the rooms again. A previously enabled shared-only turn restriction remains on until you clear it in **Turn and slot defaults**.
+The module retains the legacy setting and an original snapshot of the configuration and affected orders in the hidden world setting `indy-ventures.bastionBackup`. Use this snapshot for comparison during repair. Restore a full world backup for a full rollback. During an interrupted migration the affected sites pause. Resume the same migration with the same assignments. If all changes were saved and only the completion record was interrupted, the active GM can finish it without converting the rooms again. A previously enabled shared-only turn restriction remains on until you clear it in **Turn and slot defaults**.
 
 For an interrupted departure or turn, use **Review and resume**. Check the indicated site's order progress, payments, effects and chat messages against native turn history where available. Finish missing work manually before marking an uncertain step complete. Verified steps are skipped on resume. Do not start another batch to repair one site.
 
